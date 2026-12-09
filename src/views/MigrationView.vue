@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { call, AppError } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -8,7 +8,11 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 const store = useAppStore()
 const dd = ref<any>(null)
 const busy = ref(false)
-const log = ref('')
+// 日志持久化在全局 store：切换页面不会丢失
+const log = computed({
+  get: () => store.opLog,
+  set: (v: string) => { store.opLog = v },
+})
 const notice = ref('')
 const targetDistro = ref('')
 const installPath = ref('')
@@ -17,6 +21,19 @@ const tarPath = ref('')
 const confirmAction = ref('')
 const confirmPhrase = ref('')
 const reinstallTarget = ref('')
+
+// 发行版间无损迁移
+const migrateSource = ref('')
+const migrateTarget = ref('')
+
+const migrateCandidates = computed(() => {
+  const names = (store.distros || []).map(d => d.name)
+  // docker-desktop-data 总是可选项（若存在会由 dd_detect 结果提示）
+  if (dd.value?.data_distro_exists && !names.includes('docker-desktop-data')) {
+    names.unshift('docker-desktop-data')
+  }
+  return names
+})
 
 async function load() {
   busy.value = true
@@ -45,6 +62,18 @@ async function migrate() {
     log.value += `\n${r.output}`
     notice.value = '✓ 数据迁移完成，请校验镜像/容器/卷后决定是否卸载 Docker Desktop'
     await store.refreshHealth()
+  } catch (e) { const err = e as AppError; log.value += `\n✗ ${err.message}\n${err.detail || ''}` }
+}
+
+async function migrateBetweenDistros() {
+  confirmAction.value = ''
+  log.value = `▶ 开始无损迁移：${migrateSource.value} → ${migrateTarget.value}（不注销、不重装任何发行版）...`
+  try {
+    const r = await call<any>('wsl_migrate_docker', { source: migrateSource.value, target: migrateTarget.value })
+    log.value += `\n${r.output}`
+    notice.value = `✓ 数据已从「${migrateSource.value}」迁到「${migrateTarget.value}」，请切换目标发行版并校验镜像/容器/卷`
+    await store.refreshHealth()
+    await load()
   } catch (e) { const err = e as AppError; log.value += `\n✗ ${err.message}\n${err.detail || ''}` }
 }
 
@@ -86,7 +115,11 @@ async function doReinstall() {
 }
 
 const isConfirm = (a: string) => confirmAction.value === a
-const phraseFor = (a: string) => a === 'reinstall' ? 'REINSTALL WSL' : a === 'uninstall' ? 'UNINSTALL DOCKER DESKTOP' : 'MIGRATE DOCKER DATA'
+const phraseFor = (a: string) =>
+  a === 'reinstall' ? 'REINSTALL WSL'
+  : a === 'uninstall' ? 'UNINSTALL DOCKER DESKTOP'
+  : a === 'distroMigrate' ? 'MIGRATE DISTROS'
+  : 'MIGRATE DOCKER DATA'
 
 onMounted(load)
 </script>
@@ -127,6 +160,37 @@ onMounted(load)
       <span v-if="!dd?.data_distro_exists" class="small muted" style="margin-left:10px">未检测到 Docker Desktop 数据发行版</span>
     </div>
 
+    <!-- 发行版间无损迁移 -->
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">④ 发行版间无损迁移（无需重装 WSL）</div>
+      <div class="small muted">
+        在任意两个已有发行版之间完整迁移 /var/lib/docker（镜像/容器/卷全部保留）。
+        <strong>不注销、不重装</strong>——源发行版和目标发行版都保持原样，只是数据搬家。
+        源可以是 docker-desktop-data（Docker Desktop 数据盘）或任何装有 Docker 的发行版。
+      </div>
+      <div class="badge badge-warn" style="margin-top:8px">
+        ⚠ 迁移期间源和目标的 Docker 服务都会先停止；目标端原有 /var/lib/docker 会先备份为 /var/lib/docker.bak.*（可手动恢复）。
+        数据按 SHA-256 校验后导入，属主权限原样保留。
+      </div>
+      <div class="grid-2" style="margin-top:12px">
+        <div class="field">
+          <label>源发行版（数据所在）</label>
+          <select v-model="migrateSource" class="select">
+            <option value="" disabled>选择源</option>
+            <option v-for="n in migrateCandidates" :key="'s'+n" :value="n">{{ n }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>目标发行版（数据迁往）</label>
+          <select v-model="migrateTarget" class="select">
+            <option value="" disabled>选择目标</option>
+            <option v-for="n in migrateCandidates" :key="'t'+n" :value="n">{{ n }}</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn btn-primary" :disabled="busy || !migrateSource || !migrateTarget || migrateSource === migrateTarget" @click="confirmAction='distroMigrate'">📦 无损迁移数据</button>
+    </div>
+
     <!-- 卸载 -->
     <div class="card" style="margin-top:14px">
       <div class="card-title">② 卸载 Docker Desktop</div>
@@ -150,22 +214,24 @@ onMounted(load)
 
     <!-- 日志 -->
     <div v-if="log" class="card" style="margin-top:14px">
-      <div class="card-title">执行日志</div>
+      <div class="row"><div class="card-title">执行日志</div><div class="spacer"/><button class="btn btn-sm" @click="store.clearOpLog()">清空</button></div>
       <div class="log-viewer" style="max-height:300px">{{ log }}</div>
     </div>
 
     <ConfirmDialog
       :open="!!confirmAction"
-      :title="confirmAction === 'reinstall' ? '⚠ 确认重装 WSL 发行版' : confirmAction === 'uninstall' ? '⚠ 确认卸载 Docker Desktop' : '⚠ 确认迁移数据'"
+      :title="confirmAction === 'reinstall' ? '⚠ 确认重装 WSL 发行版' : confirmAction === 'uninstall' ? '⚠ 确认卸载 Docker Desktop' : confirmAction === 'distroMigrate' ? '⚠ 确认发行版间迁移' : '⚠ 确认迁移数据'"
       :message="confirmAction === 'reinstall'
         ? `即将注销并重装「${reinstallTarget}」，该发行版全部数据将被永久删除。不可撤销。`
         : confirmAction === 'uninstall'
         ? '即将注销 Docker Desktop 内部发行版并卸载 Windows 应用。发行版内数据将丢失，请先确认已迁移。'
+        : confirmAction === 'distroMigrate'
+        ? `即将把「${migrateSource}」的 Docker 数据完整迁移到「${migrateTarget}」。\n\n迁移过程：停止两侧 Docker 服务 → 打包源数据并 SHA-256 校验 → 备份目标原数据 → 导入 → 重启目标 Docker。\n不注销、不重装任何发行版；源数据保持原样。`
         : `即将把 docker-desktop-data 的数据导入到「${targetDistro}」。迁移期间相关容器不可用，目标原数据会先备份。`"
-      :confirm-text="confirmAction === 'reinstall' ? '确认重装' : confirmAction === 'uninstall' ? '确认卸载' : '确认迁移'"
+      :confirm-text="confirmAction === 'reinstall' ? '确认重装' : confirmAction === 'uninstall' ? '确认卸载' : confirmAction === 'distroMigrate' ? '确认迁移' : '确认迁移'"
       danger
       :require-phrase="phraseFor(confirmAction)"
-      @confirm="confirmAction === 'reinstall' ? doReinstall() : confirmAction === 'uninstall' ? uninstall() : migrate()"
+      @confirm="confirmAction === 'reinstall' ? doReinstall() : confirmAction === 'uninstall' ? uninstall() : confirmAction === 'distroMigrate' ? migrateBetweenDistros() : migrate()"
       @cancel="confirmAction=''"
     />
   </div>

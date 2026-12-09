@@ -34,20 +34,44 @@ pub async fn dd_migrate(
     target_distro: String,
     tar_path: String,
 ) -> ApiResponse<serde_json::Value> {
-    // 在阻塞线程执行，避免卡住异步运行时
+    migrate_docker_common(app, migration::DD_DATA_DISTRO.to_string(), target_distro, tar_path, "migrate").await
+}
+
+/// 通用发行版间无损迁移（无需注销/重装 WSL）：source 任意发行版 → target 任意发行版。
+#[tauri::command]
+pub async fn wsl_migrate_docker(
+    app: tauri::AppHandle,
+    source: String,
+    target: String,
+) -> ApiResponse<serde_json::Value> {
+    // 临时归档放 Windows 临时目录
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tar_path = format!("C:/Windows/Temp/wsldock-migrate-{}.tar.gz", ts);
+    migrate_docker_common(app, source, target, tar_path, "distro_migrate").await
+}
+
+async fn migrate_docker_common(
+    app: tauri::AppHandle,
+    source: String,
+    target_distro: String,
+    tar_path: String,
+    task_name: &'static str,
+) -> ApiResponse<serde_json::Value> {
     let app2 = app.clone();
-    let target = target_distro.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "migrate", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": task_name, "line": line }));
         };
-        migration::migrate_dd_data(&target, &tar_path, emit)
+        migration::migrate_docker_data(&source, &target_distro, &tar_path, emit)
     })
     .await;
 
     match result {
         Ok(out) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "migrate", "success": out.success }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": task_name, "success": out.success }));
             if out.success {
                 ok(serde_json::json!({ "success": true, "output": out.combined() }))
             } else {

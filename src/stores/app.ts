@@ -19,6 +19,13 @@ export const useAppStore = defineStore('app', () => {
   // 代理设置（本地持久化）
   const prefixTemplate = ref<string>(localStorage.getItem('wsldock_prefix') || '')
 
+  // 操作日志（全局保留：切换页面不丢失，安装/迁移/引擎操作共用）
+  const opLog = ref('')
+  function appendOpLog(text: string) {
+    opLog.value = opLog.value ? `${opLog.value}\n${text}` : text
+  }
+  function clearOpLog() { opLog.value = '' }
+
   const engineStatusText = computed(() =>
     apiOnline.value ? '已连接' : (loading.value ? '连接中' : '未连接')
   )
@@ -117,8 +124,9 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     distro, user, apiOnline, health, engineInfo, distros, dark, loading, lastError, tasks,
-    prefixTemplate, engineStatusText,
+    prefixTemplate, engineStatusText, opLog,
     refreshHealth, refreshDistros, init, setDistro, savePrefix,
+    appendOpLog, clearOpLog,
     addTask, appendTaskLog, finishTask, setupEventListeners
   }
 })

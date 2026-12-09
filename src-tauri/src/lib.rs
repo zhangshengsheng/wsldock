@@ -62,6 +62,7 @@ pub fn run() {
             commands::migration::dd_uninstall,
             commands::migration::wsl_install_at_location,
             commands::migration::wsl_reinstall,
+            commands::migration::wsl_migrate_docker,
             // proxy
             commands::proxy::proxy_presets,
             commands::proxy::proxy_get_mirrors,

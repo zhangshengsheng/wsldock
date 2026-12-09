@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { call, tryCall } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -11,7 +11,11 @@ const distros = ref<Distro[]>([])
 const wslStatus = ref<any>(null)
 const diag = ref<any>(null)
 const busy = ref(false)
-const log = ref('')
+// 日志持久化在全局 store：切换页面不会丢失
+const log = computed({
+  get: () => store.opLog,
+  set: (v: string) => { store.opLog = v },
+})
 const confirmEngine = ref('')
 const confirmReinstall = ref(false)
 const reinstallTarget = ref('')
@@ -109,6 +113,7 @@ onMounted(load)
           <button class="btn btn-sm" @click="confirmEngine='stop'">⏹ 停止</button>
           <button class="btn btn-sm" @click="confirmEngine='restart'">↻ 重启</button>
           <button class="btn btn-sm" @click="engine('configure')">🔧 配置 TCP 端点</button>
+          <button v-if="store.opLog" class="btn btn-sm" @click="store.clearOpLog()">清空日志</button>
         </div>
         <div v-if="log" class="log-viewer" style="margin-top:14px; max-height:220px">{{ log }}</div>
         <div v-if="diag" class="log-viewer" style="margin-top:12px; max-height:180px">{{ JSON.stringify(diag, null, 2) }}</div>
