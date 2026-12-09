@@ -6,7 +6,8 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useRouter } from 'vue-router'
-import type { ImageInfo } from '@/types'
+import type { ImageInfo, ImageDetail } from '@/types'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 
 const store = useAppStore()
 const router = useRouter()
@@ -21,6 +22,69 @@ const previewName = ref('')
 const removeTarget = ref<ImageInfo | null>(null)
 const runTarget = ref<ImageInfo | null>(null)
 const notice = ref('')
+const busy = ref(false)
+
+// 镜像详情
+const detailOpen = ref(false)
+const detail = ref<ImageDetail | null>(null)
+const detailLoading = ref(false)
+const detailErr = ref('')
+
+async function showDetail(i: ImageInfo) {
+  detailOpen.value = true
+  detail.value = null
+  detailErr.value = ''
+  detailLoading.value = true
+  try { detail.value = await call<ImageDetail>('docker_inspect_image', { name: i.name || i.id }) }
+  catch (e) { detailErr.value = errorText(e) }
+  finally { detailLoading.value = false }
+}
+
+function fmtSize(n: number) {
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB'
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB'
+  return (n / 1024).toFixed(0) + ' KB'
+}
+
+function fmtTime(ts: number) {
+  return ts ? new Date(ts * 1000).toLocaleString() : '—'
+}
+
+/** 根据镜像默认配置生成的 docker run 参考命令 */
+const detailRunCmd = computed(() => {
+  const d = detail.value
+  if (!d) return ''
+  const parts = ['docker run -d']
+  if (d.exposed_ports.length) {
+    for (const p of d.exposed_ports) {
+      const port = p.split('/')[0]
+      parts.push(`-p ${port}:${p}`)
+    }
+  }
+  for (const v of d.volumes) parts.push(`-v <宿主路径>:${v}`)
+  if (d.working_dir) parts.push(`-w ${d.working_dir}`)
+  parts.push(d.tags[0] || '<镜像ID>')
+  if (d.entrypoint.length) parts.push(d.entrypoint.join(' '))
+  if (d.cmd.length) parts.push(d.cmd.join(' '))
+  return parts.join(' ')
+})
+
+async function exportImage(i: ImageInfo) {
+  const safeName = (i.name || i.id).replace(/[^a-zA-Z0-9_.-]+/g, '_')
+  const path = await saveDialog({
+    title: '导出镜像',
+    defaultPath: `${safeName}.tar`,
+    filters: [{ name: 'tar 归档', extensions: ['tar'] }],
+  })
+  if (!path) return
+  busy.value = true
+  try {
+    const res = await call<{ path: string; bytes: number }>('docker_export_image', { name: i.name || i.id, path })
+    notice.value = `镜像已导出到 ${res.path}（${(res.bytes / 1048576).toFixed(1)} MB）`
+    setTimeout(() => { notice.value = '' }, 8000)
+  } catch (e) { error.value = errorText(e) }
+  finally { busy.value = false }
+}
 
 const filtered = computed(() => {
   const q = query.value.toLowerCase()
@@ -133,6 +197,8 @@ onMounted(load)
             <td>
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
+                <button class="btn btn-sm" @click="showDetail(i)">📋 详情</button>
+                <button class="btn btn-sm" @click="exportImage(i)" :disabled="busy"><AppIcon name="export" :size="12" /> 导出</button>
                 <button class="btn btn-sm btn-danger" @click="removeTarget=i"><AppIcon name="trash" :size="12" /> 删除</button>
               </div>
             </td>
@@ -148,6 +214,56 @@ onMounted(load)
       @done="onRunDone"
     />
 
+    <!-- 镜像详情弹窗 -->
+    <div v-if="detailOpen" class="overlay" @click.self="detailOpen=false">
+      <div class="modal" style="width:min(760px,94vw); max-height:90vh; overflow-y:auto">
+        <div class="row">
+          <h3>📋 镜像详情</h3>
+          <div class="spacer" />
+          <button class="btn btn-sm" @click="detailOpen=false">关闭</button>
+        </div>
+        <div v-if="detailLoading" class="row" style="margin:20px 0"><span class="spinner"/> 加载详情...</div>
+        <div v-else-if="detailErr" class="error-panel" style="margin-top:12px">{{ detailErr }}</div>
+        <template v-else-if="detail">
+          <div class="img-info-grid">
+            <div class="info-item"><span class="info-label">镜像 ID</span><span class="mono">{{ detail.id.replace('sha256:', '').slice(0, 25) }}</span></div>
+            <div class="info-item"><span class="info-label">标签</span><span class="mono small">{{ detail.tags.join(', ') || '(无标签)' }}</span></div>
+            <div class="info-item"><span class="info-label">大小</span><span>{{ fmtSize(detail.size) }}</span></div>
+            <div class="info-item"><span class="info-label">构建时间</span><span>{{ fmtTime(detail.created) }}</span></div>
+            <div class="info-item"><span class="info-label">架构 / 系统</span><span class="mono">{{ detail.architecture }} / {{ detail.os }}</span></div>
+            <div class="info-item"><span class="info-label">工作目录</span><span class="mono">{{ detail.working_dir || '—' }}</span></div>
+          </div>
+
+          <div class="img-section">默认启动命令 (Cmd)</div>
+          <pre class="log-viewer" style="max-height:80px">{{ detail.cmd.join(' ') || '(无)' }}</pre>
+
+          <div class="img-section">入口点 (Entrypoint)</div>
+          <pre class="log-viewer" style="max-height:80px">{{ detail.entrypoint.join(' ') || '(无)' }}</pre>
+
+          <div class="img-section">暴露端口</div>
+          <div v-if="detail.exposed_ports.length" class="row" style="gap:8px; flex-wrap:wrap">
+            <span v-for="p in detail.exposed_ports" :key="p" class="badge badge-info mono">{{ p }}</span>
+          </div>
+          <div v-else class="small muted">无</div>
+
+          <div class="img-section">数据卷</div>
+          <div v-if="detail.volumes.length" class="row" style="gap:8px; flex-wrap:wrap">
+            <span v-for="v in detail.volumes" :key="v" class="badge badge-info mono">{{ v }}</span>
+          </div>
+          <div v-else class="small muted">无</div>
+
+          <div class="img-section">环境变量 ({{ detail.env.length }})</div>
+          <pre class="log-viewer" style="max-height:120px">{{ detail.env.join('\n') || '(无)' }}</pre>
+
+          <div class="img-section">运行参考命令</div>
+          <pre class="run-cmd mono">{{ detailRunCmd }}</pre>
+          <div class="small muted" style="margin-top:6px">
+            「运行」按钮可图形化配置端口 / 环境变量 / 挂载 / 重启策略 / 特权模式 / 显卡等，并实时预览等价命令
+          </div>
+        </template>
+      </div>
+    </div>
+
     <ConfirmDialog
       :open="!!removeTarget"
       title="确认删除镜像"
@@ -157,3 +273,26 @@ onMounted(load)
     />
   </div>
 </template>
+
+<style scoped>
+.img-info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin-top: 8px; }
+.info-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.info-label { font-size: 11px; color: var(--text-2); opacity: .75; }
+.img-section {
+  display: flex; align-items: center;
+  font-size: 12px; font-weight: 600; color: var(--text-2);
+  margin: 16px 0 8px; padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.run-cmd {
+  background: var(--bg-2, rgba(127,127,127,.08));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+</style>

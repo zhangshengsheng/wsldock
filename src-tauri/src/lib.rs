@@ -49,6 +49,13 @@ pub fn run() {
             commands::docker::docker_run_container,
             commands::docker::docker_list_networks,
             commands::docker::docker_list_volumes,
+            commands::docker::docker_inspect_container,
+            commands::docker::docker_container_top,
+            commands::docker::docker_kill_container,
+            commands::docker::docker_export_container,
+            commands::docker::docker_export_image,
+            commands::docker::docker_clone_container,
+            commands::docker::docker_inspect_image,
             // migration
             commands::migration::dd_detect,
             commands::migration::dd_migrate,

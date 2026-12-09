@@ -240,3 +240,73 @@ pub async fn docker_list_volumes(state: State<'_, AppState>) -> ApiResponse<Vec<
         Err(e) => err(ApiError::new("LIST_VOLUMES_FAILED", "获取卷列表失败").with_detail(e).retryable(true)),
     }
 }
+
+// ==================== 容器详情 / 进程 / 强制关闭 / 导出 / 克隆 ====================
+
+#[tauri::command]
+pub async fn docker_inspect_container(id: String, state: State<'_, AppState>) -> ApiResponse<crate::docker::client::ContainerDetail> {
+    let client = state.client();
+    match run_blocking(move || client.inspect_container(&id)).await {
+        Ok(d) => ok(d),
+        Err(e) => err(ApiError::new("INSPECT_FAILED", "获取容器详情失败").with_detail(e).retryable(true)),
+    }
+}
+
+#[tauri::command]
+pub async fn docker_container_top(id: String, state: State<'_, AppState>) -> ApiResponse<crate::docker::client::TopInfo> {
+    let client = state.client();
+    match run_blocking(move || client.container_top(&id)).await {
+        Ok(t) => ok(t),
+        Err(e) => err(ApiError::new("TOP_FAILED", "获取进程列表失败").with_detail(e).retryable(true)),
+    }
+}
+
+#[tauri::command]
+pub async fn docker_kill_container(id: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.kill_container(&id)).await {
+        Ok(_) => ok(serde_json::json!({ "success": true })),
+        Err(e) => err(ApiError::new("KILL_FAILED", "强制关闭失败").with_detail(e)),
+    }
+}
+
+/// 导出容器文件系统为 tar。导出可能耗时较长，需后台线程执行。
+#[tauri::command]
+pub async fn docker_export_container(id: String, path: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let p = path.clone();
+    match run_blocking(move || client.export_container(&id, &p)).await {
+        Ok(n) => ok(serde_json::json!({ "path": path, "bytes": n })),
+        Err(e) => err(ApiError::new("EXPORT_FAILED", "导出容器失败").with_detail(e)),
+    }
+}
+
+/// 导出镜像为 tar（docker save）。
+#[tauri::command]
+pub async fn docker_export_image(name: String, path: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let p = path.clone();
+    match run_blocking(move || client.export_image(&name, &p)).await {
+        Ok(n) => ok(serde_json::json!({ "path": path, "bytes": n })),
+        Err(e) => err(ApiError::new("EXPORT_FAILED", "导出镜像失败").with_detail(e)),
+    }
+}
+
+/// 克隆容器：按原配置以新名字重建。
+#[tauri::command]
+pub async fn docker_clone_container(id: String, name: String, start: bool, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.clone_container(&id, &name, start)).await {
+        Ok((id, name)) => ok(serde_json::json!({ "id": id, "name": name })),
+        Err(e) => err(ApiError::new("CLONE_FAILED", "克隆容器失败").with_detail(e)),
+    }
+}
+
+#[tauri::command]
+pub async fn docker_inspect_image(name: String, state: State<'_, AppState>) -> ApiResponse<crate::docker::client::ImageDetail> {
+    let client = state.client();
+    match run_blocking(move || client.inspect_image(&name)).await {
+        Ok(d) => ok(d),
+        Err(e) => err(ApiError::new("INSPECT_FAILED", "获取镜像详情失败").with_detail(e).retryable(true)),
+    }
+}

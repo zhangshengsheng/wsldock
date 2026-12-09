@@ -15,7 +15,7 @@ struct VolumesResp {
 }
 
 /// 端口映射：宿主端口 -> 容器端口（容器端口可带 /udp）
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 pub struct PortMap {
     #[serde(default)]
     pub host: String,
@@ -49,6 +49,89 @@ pub struct RunSpec {
     pub privileged: bool,
     #[serde(default)]
     pub tty: bool,
+    /// 显卡直通：HostConfig.DeviceRequests，等价 docker run --gpus all。
+    /// 需要宿主有 NVIDIA GPU 且 WSL 内已装 NVIDIA Container Toolkit。
+    #[serde(default)]
+    pub gpus: bool,
+}
+
+/// 容器端口绑定（实际生效的映射，来自 NetworkSettings.Ports）
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PortBinding {
+    pub host_ip: String,
+    pub host_port: String,
+    pub container: String,
+}
+
+/// 容器挂载点
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct MountInfo {
+    pub source: String,
+    pub destination: String,
+    pub rw: bool,
+    pub kind: String,
+}
+
+/// 容器网络信息
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct NetInfo {
+    pub name: String,
+    pub ip: String,
+    pub gateway: String,
+    pub mac: String,
+}
+
+/// 容器详情（inspect 整理结果，同时携带克隆/编辑所需的规格字段）
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ContainerDetail {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub image_id: String,
+    pub state: String,
+    pub status: String,
+    pub created: i64,
+    pub command: Vec<String>,
+    pub entrypoint: Vec<String>,
+    pub env: Vec<String>,
+    pub tty: bool,
+    pub restart_policy: String,
+    pub privileged: bool,
+    pub auto_remove: bool,
+    pub network_mode: String,
+    pub networks: Vec<NetInfo>,
+    pub ports: Vec<PortBinding>,
+    pub port_spec: Vec<PortMap>,
+    pub mounts: Vec<MountInfo>,
+    pub binds: Vec<String>,
+    pub working_dir: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub gpu: bool,
+}
+
+/// 容器进程列表（top）
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct TopInfo {
+    pub titles: Vec<String>,
+    pub processes: Vec<Vec<String>>,
+}
+
+/// 镜像详情
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ImageDetail {
+    pub id: String,
+    pub tags: Vec<String>,
+    pub size: i64,
+    pub created: i64,
+    pub architecture: String,
+    pub os: String,
+    pub env: Vec<String>,
+    pub cmd: Vec<String>,
+    pub entrypoint: Vec<String>,
+    pub working_dir: String,
+    pub exposed_ports: Vec<String>,
+    pub volumes: Vec<String>,
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +350,17 @@ impl DockerClient {
         }
         if spec.privileged {
             host_config.insert("Privileged".into(), serde_json::json!(true));
+        }
+        if spec.gpus {
+            host_config.insert(
+                "DeviceRequests".into(),
+                serde_json::json!([{
+                    "Driver": "",
+                    "Count": -1,
+                    "DeviceIDs": [],
+                    "Capabilities": [["gpu"]],
+                }]),
+            );
         }
         let net = spec.network.trim();
         if !net.is_empty() && net != "default" {
@@ -518,6 +612,370 @@ impl DockerClient {
         } else {
             Err(format!("删除失败: {}", resp.text().unwrap_or_default()))
         }
+    }
+
+    // ==================== 容器详情 / 进程 / kill / 导出 / 克隆 ====================
+
+    /// 容器详情（GET /containers/{id}/json 的结构化整理）。
+    pub fn inspect_container(&self, id: &str) -> Result<ContainerDetail, String> {
+        let client = self.http()?;
+        let resp = client
+            .get(self.url(&format!("/containers/{}/json", id)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("引擎返回 {}: {}", resp.status(), resp.text().unwrap_or_default()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        Ok(parse_container_detail(&v))
+    }
+
+    /// 容器内进程列表（GET /containers/{id}/top）。
+    pub fn container_top(&self, id: &str) -> Result<TopInfo, String> {
+        let client = self.http()?;
+        let resp = client
+            .get(self.url(&format!("/containers/{}/top?ps_args=aux", id)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("引擎返回 {}: {}", resp.status(), resp.text().unwrap_or_default()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let titles: Vec<String> = v
+            .get("Titles")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let processes: Vec<Vec<String>> = v
+            .get("Processes")
+            .and_then(|x| x.as_array())
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| {
+                        r.as_array()
+                            .map(|c| c.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(TopInfo { titles, processes })
+    }
+
+    /// 强制关闭（SIGKILL，不等待优雅退出）。
+    pub fn kill_container(&self, id: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .post(self.url(&format!("/containers/{}/kill", id)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() || resp.status().as_u16() == 304 {
+            Ok(())
+        } else {
+            Err(format!("强制关闭失败: {}", resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 导出容器文件系统为 tar（docker export）。返回写入字节数。
+    pub fn export_container(&self, id: &str, path: &str) -> Result<u64, String> {
+        let client = self.http_with_timeout(Duration::from_secs(600))?;
+        let resp = client
+            .get(self.url(&format!("/containers/{}/export", id)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("导出失败 {}: {}", resp.status(), resp.text().unwrap_or_default()));
+        }
+        write_stream(resp, path)
+    }
+
+    /// 导出镜像为 tar（docker save）。`name` 可以是 repo:tag 或镜像 ID。返回写入字节数。
+    pub fn export_image(&self, name: &str, path: &str) -> Result<u64, String> {
+        let client = self.http_with_timeout(Duration::from_secs(600))?;
+        let resp = client
+            .get(self.url(&format!("/images/{}/get", name)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("导出失败 {}: {}", resp.status(), resp.text().unwrap_or_default()));
+        }
+        write_stream(resp, path)
+    }
+
+    /// 克隆容器：读取原容器配置 → 以新名字重建。返回 (新 ID, 新名字)。
+    pub fn clone_container(&self, id: &str, new_name: &str, start: bool) -> Result<(String, String), String> {
+        let d = self.inspect_container(id)?;
+        let spec = RunSpec {
+            image: d.image.clone(),
+            name: new_name.trim().to_string(),
+            cmd: if d.command.is_empty() { vec![] } else { d.command.clone() },
+            env: d.env.clone(),
+            binds: d.binds.clone(),
+            ports: d.port_spec.clone(),
+            restart_policy: d.restart_policy.clone(),
+            working_dir: d.working_dir.clone(),
+            network: if d.network_mode == "default" { String::new() } else { d.network_mode.clone() },
+            auto_remove: d.auto_remove,
+            privileged: d.privileged,
+            tty: d.tty,
+            gpus: d.gpu,
+        };
+        self.create_container(&spec, start)
+    }
+
+    /// 镜像详情（GET /images/{name}/json）。
+    pub fn inspect_image(&self, name: &str) -> Result<ImageDetail, String> {
+        let client = self.http()?;
+        let resp = client
+            .get(self.url(&format!("/images/{}/json", name)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("引擎返回 {}: {}", resp.status(), resp.text().unwrap_or_default()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let cfg = v.get("Config").cloned().unwrap_or_default();
+        let str_vec = |key: &str| -> Vec<String> {
+            cfg.get(key)
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .unwrap_or_default()
+        };
+        Ok(ImageDetail {
+            id: v.get("Id").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+            tags: v
+                .get("RepoTags")
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+            size: v.get("Size").and_then(|x| x.as_i64()).unwrap_or(0),
+            created: parse_docker_time(v.get("Created")),
+            architecture: v.get("Architecture").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            os: v.get("Os").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            env: str_vec("Env"),
+            cmd: str_vec("Cmd"),
+            entrypoint: str_vec("Entrypoint"),
+            working_dir: cfg.get("WorkingDir").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            exposed_ports: cfg
+                .get("ExposedPorts")
+                .and_then(|x| x.as_object())
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default(),
+            volumes: cfg
+                .get("Volumes")
+                .and_then(|x| x.as_object())
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default(),
+            labels: cfg
+                .get("Labels")
+                .and_then(|x| x.as_object())
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// 导出流写入本地文件。
+fn write_stream(mut resp: reqwest::blocking::Response, path: &str) -> Result<u64, String> {
+    let mut file = std::fs::File::create(path)
+        .map_err(|e| format!("无法创建文件 {}: {}", path, e))?;
+    let n = resp
+        .copy_to(&mut file)
+        .map_err(|e| format!("写入失败: {}", e))?;
+    Ok(n)
+}
+
+/// Docker 返回的时间可能是 "2024-01-01T00:00:00.000000000Z" 字符串或秒数
+fn parse_docker_time(v: Option<&serde_json::Value>) -> i64 {
+    match v {
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => {
+            // 只取秒级精度，避免纳秒解析失败
+            let trimmed = &s[..s.len().min(19)];
+            chrono_like_parse(trimmed).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// 手动解析 "YYYY-MM-DDTHH:MM:SS" 为 Unix 秒（避免引入 chrono）
+fn chrono_like_parse(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let year = num(0..4)?;
+    let month = num(5..7)?;
+    let day = num(8..10)?;
+    let hour = num(11..13)?;
+    let min = num(14..16)?;
+    let sec = num(17..19)?;
+    // 简化的 civil date -> days 算法（Howard Hinnant）
+    let days = {
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let m = month as i64;
+        let d = day as i64;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    };
+    Some(days * 86400 + hour * 3600 + min * 60 + sec)
+}
+
+fn parse_container_detail(v: &serde_json::Value) -> ContainerDetail {
+    let cfg = v.get("Config").cloned().unwrap_or_default();
+    let host = v.get("HostConfig").cloned().unwrap_or_default();
+    let ns = v.get("NetworkSettings").cloned().unwrap_or_default();
+    let state = v.get("State").cloned().unwrap_or_default();
+
+    let str_val = |obj: &serde_json::Value, key: &str| -> String {
+        obj.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+    };
+    let str_vec = |obj: &serde_json::Value, key: &str| -> Vec<String> {
+        obj.get(key)
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    let bool_val = |obj: &serde_json::Value, key: &str| -> bool {
+        obj.get(key).and_then(|x| x.as_bool()).unwrap_or(false)
+    };
+
+    // 端口（实际绑定）：NetworkSettings.Ports
+    let mut ports = Vec::new();
+    if let Some(m) = ns.get("Ports").and_then(|x| x.as_object()) {
+        for (key, binds) in m {
+            if let Some(arr) = binds.as_array() {
+                for b in arr {
+                    ports.push(PortBinding {
+                        host_ip: str_val(b, "HostIp"),
+                        host_port: str_val(b, "HostPort"),
+                        container: key.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 端口规格（HostConfig.PortBindings）——克隆/编辑用
+    let mut port_spec = Vec::new();
+    if let Some(m) = host.get("PortBindings").and_then(|x| x.as_object()) {
+        for (key, binds) in m {
+            if let Some(arr) = binds.as_array() {
+                for b in arr {
+                    port_spec.push(PortMap {
+                        host: str_val(b, "HostPort"),
+                        container: key.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 挂载
+    let mounts = v
+        .get("Mounts")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|m| MountInfo {
+                    source: str_val(m, "Source"),
+                    destination: str_val(m, "Destination"),
+                    rw: bool_val(m, "RW"),
+                    kind: str_val(m, "Type"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // 网络列表
+    let networks = ns
+        .get("Networks")
+        .and_then(|x| x.as_object())
+        .map(|m| {
+            m.iter()
+                .map(|(name, n)| NetInfo {
+                    name: name.clone(),
+                    ip: str_val(n, "IPAddress"),
+                    gateway: str_val(n, "Gateway"),
+                    mac: str_val(n, "MacAddress"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let gpu = host
+        .get("DeviceRequests")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter().any(|r| {
+                r.get("Capabilities")
+                    .and_then(|x| x.as_array())
+                    .map(|caps| {
+                        caps.iter()
+                            .any(|c| c.as_array().map(|cc| cc.iter().any(|s| s.as_str() == Some("gpu"))).unwrap_or(false))
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    ContainerDetail {
+        id: str_val(v, "Id"),
+        name: str_val(v, "Name").trim_start_matches('/').to_string(),
+        image: str_val(&cfg, "Image"),
+        image_id: str_val(v, "Image"),
+        state: str_val(&state, "Status"),
+        status: v
+            .get("State")
+            .map(|s| {
+                let status = str_val(s, "Status");
+                if status == "running" {
+                    format!("运行中，自 {}", s.get("StartedAt").and_then(|x| x.as_str()).unwrap_or("").get(..19).unwrap_or("").replace('T', " "))
+                } else if status == "exited" {
+                    format!("已退出 (code {})", s.get("ExitCode").and_then(|x| x.as_i64()).unwrap_or(0))
+                } else {
+                    status.clone()
+                }
+            })
+            .unwrap_or_default(),
+        created: parse_docker_time(v.get("Created")),
+        command: str_vec(&cfg, "Cmd"),
+        entrypoint: str_vec(&cfg, "Entrypoint"),
+        env: str_vec(&cfg, "Env"),
+        tty: bool_val(&cfg, "Tty"),
+        restart_policy: host
+            .get("RestartPolicy")
+            .and_then(|x| x.get("Name"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("no")
+            .to_string(),
+        privileged: bool_val(&host, "Privileged"),
+        auto_remove: bool_val(&host, "AutoRemove"),
+        network_mode: str_val(&host, "NetworkMode"),
+        networks,
+        ports,
+        port_spec,
+        mounts,
+        binds: str_vec(&host, "Binds"),
+        working_dir: str_val(&cfg, "WorkingDir"),
+        labels: cfg
+            .get("Labels")
+            .and_then(|x| x.as_object())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        gpu,
     }
 }
 
