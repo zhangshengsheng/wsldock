@@ -198,3 +198,146 @@ pub fn wsl_version_text() -> String {
     let out = run_program("wsl.exe", &["--version"]);
     out.stdout.trim().to_string()
 }
+
+/// 发行版虚拟硬盘信息。
+#[derive(Debug, Clone, Serialize)]
+pub struct VhdxInfo {
+    pub distro: String,
+    /// ext4.vhdx 完整路径
+    pub path: String,
+    /// 文件大小（字节），查询失败为 0
+    pub size: u64,
+}
+
+/// 在 Lxss 注册表中定位发行版对应的键，返回（键路径, BasePath, VhdFileName）。
+fn find_distro_registry(distro: &str) -> Result<(String, String, String), String> {
+    let root = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
+    let listing = run_program("reg.exe", &["query", root]);
+    for line in listing.stdout.lines() {
+        let line = line.trim();
+        if !line.starts_with("HKEY_CURRENT_USER") {
+            continue;
+        }
+        let q = run_program("reg.exe", &["query", line, "/v", "DistributionName"]);
+        let name = q
+            .stdout
+            .lines()
+            .find_map(|l| {
+                let l = l.trim();
+                if l.starts_with("DistributionName") {
+                    Some(l.split_whitespace().last().unwrap_or("").to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case(distro) {
+            let kv = run_program("reg.exe", &["query", line]);
+            let mut base = String::new();
+            let mut vhd = String::new();
+            for l in kv.stdout.lines() {
+                let t = l.trim();
+                if t.starts_with("BasePath") {
+                    base = t.split_whitespace().last().unwrap_or("").to_string();
+                } else if t.starts_with("VhdFileName") {
+                    vhd = t.split_whitespace().last().unwrap_or("").to_string();
+                }
+            }
+            if base.is_empty() {
+                return Err(format!("发行版 {} 的注册表缺少 BasePath", distro));
+            }
+            return Ok((line.to_string(), base, vhd));
+        }
+    }
+    Err(format!("注册表中未找到发行版 {}", distro))
+}
+
+/// 查询发行版虚拟硬盘（ext4.vhdx）的完整路径与大小。
+pub fn vhdx_info(distro: &str) -> Result<VhdxInfo, String> {
+    let (_, base, vhd) = find_distro_registry(distro)?;
+    let path = if vhd.is_empty() {
+        base
+    } else {
+        format!("{}\\{}", base, vhd)
+    };
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    Ok(VhdxInfo { distro: distro.to_string(), path, size })
+}
+
+/// 把发行版的虚拟硬盘移动到新的目录（wsl --manage <d> --move <path>）。
+///
+/// 适用于 WSL 2.x 较新版本；数据完整保留，注册表 BasePath 由 WSL 自动更新。
+/// 移动前会先停止发行版；目标目录不存在时自动创建。
+pub fn move_distro_vhdx<F>(distro: &str, target_dir: &str, mut log: F) -> CmdOutcome
+where
+    F: FnMut(&str),
+{
+    let target = target_dir.trim().trim_end_matches('\\').to_string();
+    if target.is_empty() {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "目标目录不能为空".to_string(),
+        };
+    }
+
+    // 预检：当前 vhdx 状态
+    log("[预检] 读取当前虚拟硬盘信息...");
+    match vhdx_info(distro) {
+        Ok(info) => log(&format!(
+            "当前路径: {}\n当前大小: {:.2} GB",
+            info.path,
+            info.size as f64 / 1073741824.0
+        )),
+        Err(e) => {
+            return CmdOutcome {
+                success: false,
+                code: Some(2),
+                stdout: String::new(),
+                stderr: e,
+            }
+        }
+    }
+
+    // 发行版必须停止才能安全移动
+    if is_distro_running(distro) {
+        log("[预检] 发行版正在运行，先停止...");
+        let stop = shutdown_distro(distro);
+        log(&stop.combined());
+    }
+
+    // 目标目录不存在则创建
+    if let Err(e) = std::fs::create_dir_all(&target) {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: format!("无法创建目标目录 {}: {}", target, e),
+        };
+    }
+
+    log(&format!("开始移动到 {}（耗时取决于 vhdx 大小与磁盘速度）...", target));
+    let mv = run_program("wsl.exe", &["--manage", distro, "--move", &target]);
+    log(&mv.combined());
+    if mv.success {
+        if let Ok(info) = vhdx_info(distro) {
+            log(&format!("移动完成，新路径: {}", info.path));
+        }
+        return mv;
+    }
+    let combined = mv.combined();
+    if combined.contains("--move") || combined.to_lowercase().contains("invalid command") {
+        return CmdOutcome {
+            success: false,
+            code: mv.code,
+            stdout: mv.stdout,
+            stderr: format!(
+                "{}\n当前 WSL 版本不支持 --move（需要较新的 WSL 2.x）。可执行 wsl --update 升级，\
+                 或用「导出 tar → 注销 → 导入到新位置」的方式迁移。",
+                combined
+            ),
+        };
+    }
+    mv
+}

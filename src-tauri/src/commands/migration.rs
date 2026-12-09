@@ -112,8 +112,7 @@ pub async fn wsl_reinstall(
     app: tauri::AppHandle,
     distro: String,
     location: Option<String>,
-) -> ApiResponse<serde_json::Value> {
-    let app2 = app.clone();
+) -> ApiResponse<serde_json::Value> {    let app2 = app.clone();
     let d = distro.clone();
     let loc = location.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -126,5 +125,44 @@ pub async fn wsl_reinstall(
     match result {
         Ok(out) => ok(serde_json::json!({ "success": out.success, "output": out.combined() })),
         Err(e) => err(ApiError::new("REINSTALL_FAILED", "重装任务异常").with_detail(e.to_string())),
+    }
+}
+
+/// 查询发行版虚拟硬盘（ext4.vhdx）路径与大小。
+#[tauri::command]
+pub async fn wsl_vhdx_info(distro: String) -> ApiResponse<crate::backend::wsl::VhdxInfo> {
+    match crate::backend::wsl::vhdx_info(&distro) {
+        Ok(info) => ok(info),
+        Err(e) => err(ApiError::new("VHDX_INFO_FAILED", "读取虚拟硬盘信息失败").with_detail(e)),
+    }
+}
+
+/// 移动发行版虚拟硬盘到新位置（wsl --manage <d> --move），带进度事件。
+#[tauri::command]
+pub async fn wsl_move_vhdx(
+    app: tauri::AppHandle,
+    distro: String,
+    target_dir: String,
+) -> ApiResponse<serde_json::Value> {
+    let app2 = app.clone();
+    let d = distro.clone();
+    let dir = target_dir.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let emit = |line: &str| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "move_vhdx", "line": line }));
+        };
+        crate::backend::wsl::move_distro_vhdx(&d, &dir, emit)
+    })
+    .await;
+    match result {
+        Ok(out) => {
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "move_vhdx", "success": out.success }));
+            if out.success {
+                ok(serde_json::json!({ "success": true, "output": out.combined() }))
+            } else {
+                err(ApiError::new("MOVE_VHDX_FAILED", "移动虚拟硬盘失败").with_detail(out.combined()))
+            }
+        }
+        Err(e) => err(ApiError::new("MOVE_VHDX_TASK_FAILED", "移动任务异常").with_detail(e.to_string())),
     }
 }

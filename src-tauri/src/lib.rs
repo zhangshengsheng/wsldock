@@ -66,6 +66,8 @@ pub fn run() {
             commands::migration::dd_uninstall,
             commands::migration::wsl_install_at_location,
             commands::migration::wsl_reinstall,
+            commands::migration::wsl_vhdx_info,
+            commands::migration::wsl_move_vhdx,
             commands::migration::wsl_migrate_docker,
             // proxy
             commands::proxy::proxy_presets,

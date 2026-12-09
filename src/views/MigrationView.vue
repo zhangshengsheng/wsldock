@@ -26,6 +26,39 @@ const reinstallTarget = ref('')
 const migrateSource = ref('')
 const migrateTarget = ref('')
 
+// 虚拟硬盘位置迁移
+interface VhdxInfo { distro: string; path: string; size: number }
+const vhdxDistro = ref('')
+const vhdxInfo = ref<VhdxInfo | null>(null)
+const vhdxTarget = ref('')
+const vhdxErr = ref('')
+
+async function loadVhdx() {
+  vhdxInfo.value = null
+  vhdxErr.value = ''
+  if (!vhdxDistro.value) return
+  try {
+    vhdxInfo.value = await call<VhdxInfo>('wsl_vhdx_info', { distro: vhdxDistro.value })
+  } catch (e) { vhdxErr.value = (e as AppError).detail || (e as Error).message }
+}
+
+async function pickVhdxDir() {
+  const p = await openDialog({ title: '选择虚拟硬盘新位置', directory: true })
+  if (p) vhdxTarget.value = p
+}
+
+async function doMoveVhdx() {
+  confirmAction.value = ''
+  vhdxErr.value = ''
+  log.value = `▶ 开始移动「${vhdxDistro.value}」的虚拟硬盘到 ${vhdxTarget.value} ...`
+  try {
+    const r = await call<any>('wsl_move_vhdx', { distro: vhdxDistro.value, targetDir: vhdxTarget.value })
+    log.value += `\n${r.output}`
+    notice.value = '✓ 虚拟硬盘移动完成，数据完整保留'
+    await loadVhdx()
+  } catch (e) { const err = e as AppError; vhdxErr.value = err.detail || err.message; log.value += `\n✗ ${err.message}\n${err.detail || ''}` }
+}
+
 const migrateCandidates = computed(() => {
   const names = (store.distros || []).map(d => d.name)
   // docker-desktop-data 总是可选项（若存在会由 dd_detect 结果提示）
@@ -119,6 +152,7 @@ const phraseFor = (a: string) =>
   a === 'reinstall' ? 'REINSTALL WSL'
   : a === 'uninstall' ? 'UNINSTALL DOCKER DESKTOP'
   : a === 'distroMigrate' ? 'MIGRATE DISTROS'
+  : a === 'moveVhdx' ? 'MOVE VHDX'
   : 'MIGRATE DOCKER DATA'
 
 onMounted(load)
@@ -191,6 +225,34 @@ onMounted(load)
       <button class="btn btn-primary" :disabled="busy || !migrateSource || !migrateTarget || migrateSource === migrateTarget" @click="confirmAction='distroMigrate'">📦 无损迁移数据</button>
     </div>
 
+    <!-- 虚拟硬盘位置迁移 -->
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">⑤ 移动虚拟硬盘位置（vhdx 整体搬迁）</div>
+      <div class="small muted">
+        把发行版的虚拟硬盘（ext4.vhdx）整体移动到其他磁盘/目录，<strong>数据完整保留、无需导出导入</strong>。
+        比逐项迁移数据快得多，适合给 C 盘腾空间。需要较新版本的 WSL（不支持时会提示改用导出/导入方式）。
+      </div>
+      <div class="grid-2" style="margin-top:12px">
+        <div class="field">
+          <label>发行版</label>
+          <select v-model="vhdxDistro" class="select" @change="loadVhdx">
+            <option value="" disabled>选择发行版</option>
+            <option v-for="d in (store.distros || [])" :key="d.name" :value="d.name">{{ d.name }}</option>
+          </select>
+        </div>
+        <div class="field"><label>目标目录</label><div class="row"><input v-model="vhdxTarget" class="input" placeholder="D:\\WSL\\Ubuntu" /><button class="btn btn-sm" @click="pickVhdxDir">选择</button></div></div>
+      </div>
+      <div v-if="vhdxInfo" class="small" style="margin-top:8px">
+        当前位置：<span class="mono">{{ vhdxInfo.path }}</span>
+        <span class="muted">（{{ (vhdxInfo.size / 1073741824).toFixed(2) }} GB）</span>
+      </div>
+      <div v-if="vhdxErr" class="error-panel" style="margin-top:10px">{{ vhdxErr }}</div>
+      <div style="margin-top:12px">
+        <button class="btn btn-primary" :disabled="busy || !vhdxDistro || !vhdxTarget" @click="confirmAction='moveVhdx'">🚚 移动虚拟硬盘</button>
+        <span class="small muted" style="margin-left:10px">移动前会自动停止该发行版，移动完成后自动重启数据不变</span>
+      </div>
+    </div>
+
     <!-- 卸载 -->
     <div class="card" style="margin-top:14px">
       <div class="card-title">② 卸载 Docker Desktop</div>
@@ -220,18 +282,20 @@ onMounted(load)
 
     <ConfirmDialog
       :open="!!confirmAction"
-      :title="confirmAction === 'reinstall' ? '⚠ 确认重装 WSL 发行版' : confirmAction === 'uninstall' ? '⚠ 确认卸载 Docker Desktop' : confirmAction === 'distroMigrate' ? '⚠ 确认发行版间迁移' : '⚠ 确认迁移数据'"
+      :title="confirmAction === 'reinstall' ? '⚠ 确认重装 WSL 发行版' : confirmAction === 'uninstall' ? '⚠ 确认卸载 Docker Desktop' : confirmAction === 'distroMigrate' ? '⚠ 确认发行版间迁移' : confirmAction === 'moveVhdx' ? '⚠ 确认移动虚拟硬盘' : '⚠ 确认迁移数据'"
       :message="confirmAction === 'reinstall'
         ? `即将注销并重装「${reinstallTarget}」，该发行版全部数据将被永久删除。不可撤销。`
         : confirmAction === 'uninstall'
         ? '即将注销 Docker Desktop 内部发行版并卸载 Windows 应用。发行版内数据将丢失，请先确认已迁移。'
         : confirmAction === 'distroMigrate'
         ? `即将把「${migrateSource}」的 Docker 数据完整迁移到「${migrateTarget}」。\n\n迁移过程：停止两侧 Docker 服务 → 打包源数据并 SHA-256 校验 → 备份目标原数据 → 导入 → 重启目标 Docker。\n不注销、不重装任何发行版；源数据保持原样。`
+        : confirmAction === 'moveVhdx'
+        ? `即将把「${vhdxDistro}」的虚拟硬盘移动到：\n${vhdxTarget}\n\n移动前会停止该发行版；数据完整保留，耗时取决于 vhdx 大小与磁盘速度。移动期间请勿关闭应用或使用该发行版。`
         : `即将把 docker-desktop-data 的数据导入到「${targetDistro}」。迁移期间相关容器不可用，目标原数据会先备份。`"
-      :confirm-text="confirmAction === 'reinstall' ? '确认重装' : confirmAction === 'uninstall' ? '确认卸载' : confirmAction === 'distroMigrate' ? '确认迁移' : '确认迁移'"
+      :confirm-text="confirmAction === 'reinstall' ? '确认重装' : confirmAction === 'uninstall' ? '确认卸载' : confirmAction === 'distroMigrate' ? '确认迁移' : confirmAction === 'moveVhdx' ? '确认移动' : '确认迁移'"
       danger
       :require-phrase="phraseFor(confirmAction)"
-      @confirm="confirmAction === 'reinstall' ? doReinstall() : confirmAction === 'uninstall' ? uninstall() : confirmAction === 'distroMigrate' ? migrateBetweenDistros() : migrate()"
+      @confirm="confirmAction === 'reinstall' ? doReinstall() : confirmAction === 'uninstall' ? uninstall() : confirmAction === 'distroMigrate' ? migrateBetweenDistros() : confirmAction === 'moveVhdx' ? doMoveVhdx() : migrate()"
       @cancel="confirmAction=''"
     />
   </div>
