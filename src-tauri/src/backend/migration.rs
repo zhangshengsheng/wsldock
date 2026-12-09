@@ -396,6 +396,16 @@ where
     };
     log(&install.combined());
 
+    // 关键：新装发行版 RunOOBE=1 会让后续所有 wsl 命令永久阻塞在
+    // 「正在等待 OOBE 命令完成」，必须立即禁用（root 为默认用户，无需交互建号）
+    if install.success {
+        match super::wsl::disable_oobe(distro) {
+            Ok(_) => log("已禁用 OOBE（跳过交互式初始化）"),
+            Err(e) => log(&format!("禁用 OOBE 失败（可手动重试）: {}", e)),
+        }
+    }
+    log(&install.combined());
+
     CmdOutcome {
         success: install.success,
         code: install.code,

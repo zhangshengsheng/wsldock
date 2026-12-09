@@ -99,8 +99,61 @@ pub fn pick_preferred_distro() -> Option<String> {
 
 /// 安装 WSL（带 Ubuntu 发行版）。实际执行 `wsl.exe --install -d Ubuntu`。
 /// 注意：该命令会触发 UAC 提权，需要用户在弹窗中确认。
+/// 安装完成后立即禁用 OOBE —— 新发行版默认 RunOOBE=1（等待用户在控制台里
+/// 交互式创建账号），无人完成时后续所有 `wsl -d` 命令会永久阻塞。
 pub fn install_wsl_with_ubuntu() -> CmdOutcome {
-    run_program("wsl.exe", &["--install", "-d", "Ubuntu"])
+    let out = run_program("wsl.exe", &["--install", "-d", "Ubuntu"]);
+    if out.success {
+        // 尽力而为：失败不阻塞安装结果
+        let _ = disable_oobe("Ubuntu");
+    }
+    out
+}
+
+/// 关闭发行版首次启动的 OOBE 交互初始化（RunOOBE 注册表值置 0）。
+///
+/// `wsl --install` 注册的新发行版默认 RunOOBE=1：WSL 在等待发行版内
+/// 「创建默认用户」的交互流程完成；本应用以 GUI 方式运行，该流程永远
+/// 不会有人交互，导致所有 `wsl -d <distro> -- ...` 命令卡死在
+/// 「正在等待 OOBE 命令完成」。应用统一以 root 操作（DefaultUid=0），
+/// 无需 OOBE 创建普通用户，安装/重装后应立即调用本方法。
+pub fn disable_oobe(distro: &str) -> Result<(), String> {
+    let root = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
+    let listing = run_program("reg.exe", &["query", root]);
+    let mut target: Option<String> = None;
+    for line in listing.stdout.lines() {
+        let line = line.trim();
+        if !line.starts_with("HKEY_CURRENT_USER") {
+            continue;
+        }
+        let q = run_program("reg.exe", &["query", line, "/v", "DistributionName"]);
+        let name = q
+            .stdout
+            .lines()
+            .find_map(|l| {
+                let l = l.trim();
+                if l.starts_with("DistributionName") {
+                    Some(l.split_whitespace().last().unwrap_or("").to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case(distro) {
+            target = Some(line.to_string());
+            break;
+        }
+    }
+    let key = target.ok_or_else(|| format!("注册表中未找到发行版 {}", distro))?;
+    let set = run_program(
+        "reg.exe",
+        &["add", &key, "/v", "RunOOBE", "/t", "REG_DWORD", "/d", "0", "/f"],
+    );
+    if set.success {
+        Ok(())
+    } else {
+        Err(set.combined())
+    }
 }
 
 /// 仅安装 WSL 核心（不带发行版）。
