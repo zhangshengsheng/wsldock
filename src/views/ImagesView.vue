@@ -5,12 +5,13 @@ import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import type { ImageInfo, ImageDetail } from '@/types'
 import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
 
 const store = useAppStore()
 const router = useRouter()
+const route = useRoute()
 const images = ref<ImageInfo[]>([])
 const query = ref('')
 const loading = ref(false)
@@ -21,7 +22,6 @@ const pullLog = ref<string[]>([])
 const previewName = ref('')
 const removeTarget = ref<ImageInfo | null>(null)
 const runTarget = ref<ImageInfo | null>(null)
-const notice = ref('')
 const busy = ref(false)
 
 // 镜像详情
@@ -80,9 +80,8 @@ async function exportImage(i: ImageInfo) {
   busy.value = true
   try {
     const res = await call<{ path: string; bytes: number }>('docker_export_image', { name: i.name || i.id, path })
-    notice.value = `镜像已导出到 ${res.path}（${(res.bytes / 1048576).toFixed(1)} MB）`
-    setTimeout(() => { notice.value = '' }, 8000)
-  } catch (e) { error.value = errorText(e) }
+    store.toast(`镜像已导出到 ${res.path}（${(res.bytes / 1048576).toFixed(1)} MB）`)
+  } catch (e) { store.toast(errorText(e), 'err') }
   finally { busy.value = false }
 }
 
@@ -224,22 +223,31 @@ async function preview() {
 }
 
 function onRunDone(name: string) {
-  notice.value = `容器「${name}」已创建`
-  setTimeout(() => { notice.value = '' }, 6000)
+  store.toast(`容器「${name}」已创建`)
+  router.push({ name: 'containers' })
 }
 
 async function doRemove() {
   if (!removeTarget.value) return
   try {
     await call('docker_remove_image', { id: removeTarget.value.id, force: true })
+    store.toast(`镜像 ${removeTarget.value.name} 已删除`)
     await load()
-  } catch (e) { error.value = (e as Error).message }
+  } catch (e) { store.toast(errorText(e), 'err') }
   finally { removeTarget.value = null }
 }
 
 // 引擎上线后自动补拉，避免用户看到错误面板后还得手动重试
 watch(() => store.apiOnline, (online) => { if (online && !images.value.length) load() })
-onMounted(load)
+onMounted(async () => {
+  await load()
+  // 命令面板跳转：?focus=<镜像id> 自动打开详情
+  const focus = route.query.focus as string | undefined
+  if (focus) {
+    const img = images.value.find(x => x.id === focus || x.id.startsWith(focus) || x.name === focus)
+    if (img) showDetail(img)
+  }
+})
 </script>
 
 <template>
@@ -247,14 +255,9 @@ onMounted(load)
     <div class="row">
       <div><div class="page-title">镜像</div><div class="page-sub">拉取与管理本地镜像</div></div>
       <div class="spacer" />
-      <button class="btn btn-sm" @click="importImage" :disabled="importing">⬆ 导入镜像</button>
-      <button class="btn btn-sm" @click="openBuild" :disabled="busy">🔨 构建镜像</button>
-      <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button>
-    </div>
-
-    <div v-if="notice" class="badge badge-ok" style="margin-top:10px">
-      ✓ {{ notice }}
-      <a class="link" @click="router.push({ name: 'containers' })">查看容器 →</a>
+      <button class="btn btn-sm" @click="importImage" :disabled="importing"><AppIcon name="export" :size="13" /> 导入镜像</button>
+      <button class="btn btn-sm" @click="openBuild" :disabled="busy"><AppIcon name="box" :size="13" /> 构建镜像</button>
+      <button class="btn btn-sm" @click="load" :disabled="loading"><AppIcon name="refresh" :size="13" /> 刷新</button>
     </div>
 
     <div v-if="store.prefixTemplate && store.prefixTemplate !== '{image}'" class="badge badge-info" style="margin-top:10px">
@@ -266,7 +269,7 @@ onMounted(load)
       <div class="card-title">拉取镜像</div>
       <div class="row">
         <input v-model="pullName" class="input" style="max-width:420px" placeholder="例如 nginx:latest 或 ghcr.io/user/img:tag" @keyup.enter="pull" @blur="preview" />
-        <button class="btn btn-primary" @click="pull" :disabled="pulling || !pullName.trim()">⬇ 拉取</button>
+        <button class="btn btn-primary" @click="pull" :disabled="pulling || !pullName.trim()"><AppIcon name="download" :size="13" /> 拉取</button>
         <span v-if="previewName && previewName !== pullName" class="small muted">实际: <code class="mono">{{ previewName }}</code></span>
       </div>
       <div v-if="pulling" class="row" style="margin-top:10px"><span class="spinner"/> 拉取中...</div>
@@ -284,9 +287,9 @@ onMounted(load)
     </div>
 
     <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
-    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon">🔌</div>引擎未连接</div>
-    <div v-else-if="images.length === 0" class="empty"><div class="empty-icon">▥</div>暂无本地镜像<div class="small">在上方输入镜像名拉取</div></div>
-    <div v-else-if="filtered.length === 0" class="empty"><div class="empty-icon">🔍</div>没有匹配的镜像</div>
+    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon"><AppIcon name="images" :size="26" /></div>引擎未连接</div>
+    <div v-else-if="images.length === 0" class="empty"><div class="empty-icon"><AppIcon name="images" :size="26" /></div>暂无本地镜像<div class="small">在上方输入镜像名拉取</div></div>
+    <div v-else-if="filtered.length === 0" class="empty"><div class="empty-icon"><AppIcon name="search" :size="26" /></div>没有匹配的镜像</div>
     <div v-else class="card" style="margin-top:14px; overflow-x:auto">
       <table class="table">
         <thead><tr><th>Repository:Tag</th><th>Image ID</th><th>大小</th><th>创建时间</th><th>容器</th><th>操作</th></tr></thead>
@@ -300,8 +303,8 @@ onMounted(load)
             <td>
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
-                <button class="btn btn-sm" @click="showDetail(i)">📋 详情</button>
-                <button class="btn btn-sm" @click="openPush(i)">⬆ 推送</button>
+                <button class="btn btn-sm" @click="showDetail(i)"><AppIcon name="file" :size="12" /> 详情</button>
+                <button class="btn btn-sm" @click="openPush(i)"><AppIcon name="export" :size="12" /> 推送</button>
                 <button class="btn btn-sm" @click="exportImage(i)" :disabled="busy"><AppIcon name="export" :size="12" /> 导出</button>
                 <button class="btn btn-sm btn-danger" @click="removeTarget=i"><AppIcon name="trash" :size="12" /> 删除</button>
               </div>

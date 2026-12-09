@@ -42,6 +42,7 @@ pub fn run() {
             commands::docker::docker_unpause_container,
             commands::docker::docker_remove_container,
             commands::docker::docker_get_logs,
+            commands::docker::docker_export_logs,
             commands::docker::docker_exec_container,
             commands::docker::docker_list_images,
             commands::docker::docker_pull_image,

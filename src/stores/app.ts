@@ -4,6 +4,8 @@ import { call, tryCall } from '@/services/tauri'
 import type { HealthReport, Distro, Task } from '@/types'
 import { listen } from '@tauri-apps/api/event'
 
+export type ToastType = 'ok' | 'err' | 'info'
+
 export const useAppStore = defineStore('app', () => {
   const distro = ref('')
   const user = ref('')
@@ -162,6 +164,19 @@ export const useAppStore = defineStore('app', () => {
   function markEventsRead() { unreadEvents.value = 0 }
   function clearEvents() { events.value = []; unreadEvents.value = 0 }
 
+  // ==================== 全局 Toast（借鉴 Arcane/Dozzle：统一操作反馈） ====================
+  interface Toast { id: number; text: string; type: ToastType }
+  const toasts = ref<Toast[]>([])
+  let toastSeq = 0
+
+  function toast(text: string, type: ToastType = 'ok') {
+    const id = ++toastSeq
+    toasts.value.push({ id, text, type })
+    if (toasts.value.length > 5) toasts.value.shift()
+    setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id) }, 5000)
+  }
+  function dismissToast(id: number) { toasts.value = toasts.value.filter(t => t.id !== id) }
+
   /** 启动后端事件流（全局一次） */
   async function startEvents() {
     try { await call('docker_events_start') } catch { /* 引擎未在线时后端线程自行退出，健康检查恢复后可再调 */ }
@@ -175,5 +190,6 @@ export const useAppStore = defineStore('app', () => {
     appendOpLog, clearOpLog,
     addTask, appendTaskLog, finishTask, setupEventListeners,
     markEventsRead, clearEvents, startEvents,
+    toasts, toast, dismissToast,
   }
 })

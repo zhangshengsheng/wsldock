@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { call, tryCall } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import VersionCard from '@/components/VersionCard.vue'
 import type { Distro } from '@/types'
 
@@ -109,8 +110,8 @@ onMounted(load)
           <div v-if="store.health?.docker_version">版本：{{ store.health.docker_version }}</div>
         </div>
         <div class="row" style="margin-top:16px; flex-wrap:wrap">
-          <button class="btn btn-sm" @click="confirmEngine='start'">▶ 启动</button>
-          <button class="btn btn-sm" @click="confirmEngine='stop'">⏹ 停止</button>
+          <button class="btn btn-sm" @click="confirmEngine='start'"><AppIcon name="play" :size="13" /> 启动</button>
+          <button class="btn btn-sm" @click="confirmEngine='stop'"><AppIcon name="stop" :size="13" /> 停止</button>
           <button class="btn btn-sm" @click="confirmEngine='restart'">↻ 重启</button>
           <button class="btn btn-sm" @click="engine('configure')">🔧 配置 TCP 端点</button>
           <button v-if="store.opLog" class="btn btn-sm" @click="store.clearOpLog()">清空日志</button>

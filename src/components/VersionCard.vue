@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { call, AppError } from '@/services/tauri'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import type { VersionsReport, ComponentVersion } from '@/types'
 
 const report = ref<VersionsReport | null>(null)
@@ -84,7 +85,7 @@ defineExpose({ load })
           class="btn btn-sm"
           :disabled="busy || report.docker.update_available !== true"
           @click="confirmTarget='docker'"
-        >⬆ 更新</button>
+        >更新</button>
       </div>
 
       <div class="row small" style="padding:12px 0; border-top:1px solid var(--border); align-items:flex-start">
@@ -100,7 +101,7 @@ defineExpose({ load })
           class="btn btn-sm"
           :disabled="busy || report.wsl.update_available !== true"
           @click="confirmTarget='wsl'"
-        >⬆ 更新</button>
+        >更新</button>
       </div>
 
       <div class="small muted" style="border-top:1px solid var(--border); padding-top:10px">

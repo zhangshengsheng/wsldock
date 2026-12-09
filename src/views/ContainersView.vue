@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { listen } from '@tauri-apps/api/event'
+import { useRoute } from 'vue-router'
 import { call, tryCall, callRetry, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
+import AppIcon from '@/components/AppIcon.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import type { RunPrefill } from '@/components/RunContainerDialog.vue'
@@ -10,6 +12,7 @@ import type { Container, ContainerDetail, TopInfo } from '@/types'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 
 const store = useAppStore()
+const route = useRoute()
 const all = ref<Container[]>([])
 const query = ref('')
 const statusFilter = ref('all')
@@ -18,7 +21,6 @@ const loading = ref(false)
 const error = ref('')
 const removeTarget = ref<Container[]>([])
 const killTarget = ref<Container | null>(null)
-const notice = ref('')
 const busy = ref(false)
 
 // 行内操作子菜单
@@ -111,7 +113,7 @@ async function doCommit() {
       message: commitMsg.value.trim() || null,
     })
     commitOpen.value = false
-    notice.value = `✓ 已提交为镜像 ${commitRepo.value.trim()}:${commitTag.value.trim() || 'latest'}`
+    toast(`已提交为镜像 ${commitRepo.value.trim()}:${commitTag.value.trim() || 'latest'}`)
   } catch (e) { commitErr.value = errorText(e) }
   finally { commitBusy.value = false }
 }
@@ -130,6 +132,43 @@ const topErr = ref('')
 const logs = ref('')
 const logLoading = ref(false)
 const logTail = ref(300)
+// 日志增强（借鉴 Dozzle：搜索 / 导出 / 自动滚动开关）
+const logQuery = ref('')
+const logAutoScroll = ref(true)
+const logLines = computed(() => logs.value.split('\n').filter(l => l.length > 0 || logs.value !== ''))
+const filteredLogText = computed(() => {
+  if (!logQuery.value.trim()) return logs.value
+  try {
+    const re = new RegExp(logQuery.value, 'i')
+    return logs.value.split('\n').filter(l => re.test(l)).join('\n')
+  } catch {
+    const q = logQuery.value.toLowerCase()
+    return logs.value.split('\n').filter(l => l.toLowerCase().includes(q)).join('\n')
+  }
+})
+const logMatchCount = computed(() => {
+  if (!logQuery.value.trim()) return -1
+  return filteredLogText.value ? filteredLogText.value.split('\n').length : 0
+})
+
+async function exportLogs() {
+  if (!detail.value) return
+  const path = await saveDialog({
+    title: '导出容器日志',
+    defaultPath: `${detail.value.name}.log`,
+    filters: [{ name: '日志文件', extensions: ['log', 'txt'] }],
+  })
+  if (!path) return
+  try {
+    const res = await call<{ path: string; bytes: number }>('docker_export_logs', { id: detail.value.id, tail: logTail.value, path })
+    toast(`日志已导出到 ${res.path}（${(res.bytes / 1024).toFixed(1)} KB）`)
+  } catch (e) { toast(errorText(e), 'err') }
+}
+
+function scrollToLogEnd() {
+  if (!logAutoScroll.value) return
+  nextTick(() => { if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight })
+}
 
 // 终端（交互式，PTY 双向流）
 const termOut = ref('')
@@ -321,7 +360,7 @@ onMounted(async () => {
       if (!detailOpen.value || !detail.value || ev.payload.id !== detail.value.id) return
       if (ev.payload.closed) { logFollowing.value = false; return }
       logs.value += ev.payload.chunk
-      nextTick(() => { if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight })
+      scrollToLogEnd()
     })
   } catch (e) { console.warn('[wsldock] 流事件监听不可用', e) }
 })
@@ -347,9 +386,8 @@ const filtered = computed(() => {
 const isEmpty = computed(() => !loading.value && all.value.length === 0)
 const noResult = computed(() => !loading.value && all.value.length > 0 && filtered.value.length === 0)
 
-function toast(msg: string) {
-  notice.value = msg
-  setTimeout(() => { if (notice.value === msg) notice.value = '' }, 6000)
+function toast(msg: string, type: 'ok' | 'err' | 'info' = 'ok') {
+  store.toast(msg, type)
 }
 
 async function load() {
@@ -369,7 +407,7 @@ async function act(c: Container, action: string) {
     toast(`容器「${c.name}」${text[action] || '操作完成'}`)
     await load()
     if (detailOpen.value && detail.value?.id === c.id) await refreshDetail()
-  } catch (e) { error.value = errorText(e) }
+  } catch (e) { toast(errorText(e), 'err') }
 }
 
 // ==================== 重命名 ====================
@@ -405,7 +443,7 @@ async function doKill() {
     await call('docker_kill_container', { id: killTarget.value.id })
     toast(`容器「${killTarget.value.name}」已强制关闭 (SIGKILL)`)
     await load()
-  } catch (e) { error.value = errorText(e) }
+  } catch (e) { toast(errorText(e), 'err') }
   finally { killTarget.value = null }
 }
 
@@ -417,7 +455,7 @@ async function doRemove() {
     removeTarget.value = []
     selected.value.clear()
     await load()
-  } catch (e) { error.value = errorText(e) }
+  } catch (e) { toast(errorText(e), 'err') }
 }
 
 async function batchAct(action: string) {
@@ -425,13 +463,16 @@ async function batchAct(action: string) {
   if (!ids.length) return
   if (action === 'remove') { removeTarget.value = all.value.filter(c => selected.value.has(c.id)); return }
   try {
+    let started = 0, stopped = 0
     for (const id of ids) {
       const c = all.value.find(x => x.id === id)!
       await call(`docker_${c.state === 'running' ? 'stop' : 'start'}_container`, { id })
+      c.state === 'running' ? stopped++ : started++
     }
+    toast(`批量操作完成：启动 ${started} / 停止 ${stopped}`)
     selected.value.clear()
     await load()
-  } catch (e) { error.value = errorText(e) }
+  } catch (e) { toast(errorText(e), 'err') }
 }
 
 function toggleSelect(id: string, e: Event) {
@@ -517,7 +558,7 @@ async function exportContainer(c: Container) {
   try {
     const res = await call<{ path: string; bytes: number }>('docker_export_container', { id: c.id, path })
     toast(`容器已导出到 ${res.path}（${(res.bytes / 1048576).toFixed(1)} MB）`)
-  } catch (e) { error.value = errorText(e) }
+  } catch (e) { toast(errorText(e), 'err') }
   finally { busy.value = false }
 }
 
@@ -532,7 +573,15 @@ async function refreshDetail() {
 }
 
 watch(() => store.apiOnline, (online) => { if (online && !all.value.length) load() })
-onMounted(load)
+onMounted(async () => {
+  await load()
+  // 命令面板跳转：?focus=<容器id> 自动打开详情
+  const focus = route.query.focus as string | undefined
+  if (focus) {
+    const c = all.value.find(x => x.id === focus || x.id.startsWith(focus) || x.name === focus)
+    if (c) openDetail(c)
+  }
+})
 </script>
 
 <template>
@@ -540,11 +589,10 @@ onMounted(load)
     <div class="row">
       <div><div class="page-title">容器</div><div class="page-sub">管理 Docker Engine 中的容器</div></div>
       <div class="spacer" />
-      <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button>
+      <button class="btn btn-sm" @click="load" :disabled="loading"><AppIcon name="refresh" :size="14" /> 刷新</button>
     </div>
 
     <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
-    <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
 
     <!-- 工具条 -->
     <div class="card" style="margin-top:14px; padding:12px">
@@ -563,9 +611,9 @@ onMounted(load)
     </div>
 
     <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
-    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon">🔌</div>引擎未连接，无法管理容器</div>
-    <div v-else-if="isEmpty" class="empty"><div class="empty-icon">▣</div>暂无容器<div class="small">创建或拉取镜像后运行容器即可在此管理</div></div>
-    <div v-else-if="noResult" class="empty"><div class="empty-icon">🔍</div>没有匹配的容器<div class="small">尝试调整搜索词或状态筛选</div></div>
+    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon"><AppIcon name="containers" :size="26" /></div>引擎未连接，无法管理容器</div>
+    <div v-else-if="isEmpty" class="empty"><div class="empty-icon"><AppIcon name="containers" :size="26" /></div>暂无容器<div class="small">创建或拉取镜像后运行容器即可在此管理</div></div>
+    <div v-else-if="noResult" class="empty"><div class="empty-icon"><AppIcon name="search" :size="26" /></div>没有匹配的容器<div class="small">尝试调整搜索词或状态筛选</div></div>
     <div v-else class="card" style="margin-top:14px; overflow-x:auto">
       <table class="table">
         <thead><tr>
@@ -591,24 +639,24 @@ onMounted(load)
             </td>
             <td>
               <div class="actions" style="position:relative">
-                <button v-if="c.state === 'running'" class="btn btn-sm" @click="act(c,'stop')">⏹ 停止</button>
-                <button v-else class="btn btn-sm" @click="act(c,'start')">▶ 启动</button>
-                <button v-if="c.state === 'running'" class="btn btn-sm" @click="openDetail(c, 'exec')">⌨ 终端</button>
-                <button class="btn btn-sm" @click="openDetail(c, 'logs')">📄 日志</button>
+                <button v-if="c.state === 'running'" class="btn btn-sm" @click="act(c,'stop')"><AppIcon name="stop" :size="13" /> 停止</button>
+                <button v-else class="btn btn-sm" @click="act(c,'start')"><AppIcon name="play" :size="13" /> 启动</button>
+                <button v-if="c.state === 'running'" class="btn btn-sm" @click="openDetail(c, 'exec')"><AppIcon name="terminal" :size="13" /> 终端</button>
+                <button class="btn btn-sm" @click="openDetail(c, 'logs')"><AppIcon name="file" :size="13" /> 日志</button>
                 <div class="action-menu">
-                  <button class="btn btn-sm" @click.stop="toggleMenu(c.id)">⋯</button>
+                  <button class="btn btn-sm" @click.stop="toggleMenu(c.id)"><AppIcon name="more" :size="13" /></button>
                   <div v-if="menuFor === c.id" class="menu-pop">
-                    <button class="menu-item" @click="openDetail(c)">📋 详情</button>
-                    <button class="menu-item" @click="act(c,'restart')">↻ 重启</button>
-                    <button v-if="c.state === 'running'" class="menu-item" @click="act(c,'pause')">⏸ 暂停</button>
-                    <button v-if="c.state === 'paused'" class="menu-item" @click="act(c,'unpause')">▶️ 恢复</button>
-                    <button class="menu-item" @click="openRename(c)">✏ 重命名</button>
-                    <button class="menu-item" @click="openCloneRun(c)">⧉ 克隆</button>
-                    <button class="menu-item" @click="openEdit(c)">✎ 编辑</button>
-                    <button class="menu-item" @click="exportContainer(c)">⇩ 导出</button>
-                    <button class="menu-item" @click="openCommit(c)">📦 提交为镜像</button>
-                    <button class="menu-item menu-danger" @click="closeMenu(); killTarget=c">⏻ 强制关闭</button>
-                    <button class="menu-item menu-danger" @click="closeMenu(); removeTarget=[c]">🗑 删除</button>
+                    <button class="menu-item" @click="openDetail(c)"><AppIcon name="file" :size="13" /> 详情</button>
+                    <button class="menu-item" @click="act(c,'restart')"><AppIcon name="restart" :size="13" /> 重启</button>
+                    <button v-if="c.state === 'running'" class="menu-item" @click="act(c,'pause')"><AppIcon name="pause" :size="13" /> 暂停</button>
+                    <button v-if="c.state === 'paused'" class="menu-item" @click="act(c,'unpause')"><AppIcon name="play" :size="13" /> 恢复</button>
+                    <button class="menu-item" @click="openRename(c)"><AppIcon name="edit" :size="13" /> 重命名</button>
+                    <button class="menu-item" @click="openCloneRun(c)"><AppIcon name="clone" :size="13" /> 克隆</button>
+                    <button class="menu-item" @click="openEdit(c)"><AppIcon name="edit" :size="13" /> 编辑</button>
+                    <button class="menu-item" @click="exportContainer(c)"><AppIcon name="export" :size="13" /> 导出</button>
+                    <button class="menu-item" @click="openCommit(c)"><AppIcon name="box" :size="13" /> 提交为镜像</button>
+                    <button class="menu-item menu-danger" @click="closeMenu(); killTarget=c"><AppIcon name="kill" :size="13" /> 强制关闭</button>
+                    <button class="menu-item menu-danger" @click="closeMenu(); removeTarget=[c]"><AppIcon name="trash" :size="13" /> 删除</button>
                   </div>
                 </div>
               </div>
@@ -626,9 +674,9 @@ onMounted(load)
           <span v-if="detail" :class="['badge', detail.state === 'running' ? 'badge-ok' : 'badge-warn']">{{ detail.state }}</span>
           <div class="spacer" />
           <template v-if="detail">
-            <button v-if="detail.state === 'running'" class="btn btn-sm" @click="act({ id: detail.id, name: detail.name, image:'', state:'running', status:'', ports:'', created:0, compose_project:null } as Container,'stop')">⏹ 停止</button>
-            <button v-else class="btn btn-sm" @click="act({ id: detail.id, name: detail.name, image:'', state:'stopped', status:'', ports:'', created:0, compose_project:null } as Container,'start')">▶ 启动</button>
-            <button class="btn btn-sm" @click="refreshDetail">🔄 刷新</button>
+            <button v-if="detail.state === 'running'" class="btn btn-sm" @click="act({ id: detail.id, name: detail.name, image:'', state:'running', status:'', ports:'', created:0, compose_project:null } as Container,'stop')"><AppIcon name="stop" :size="13" /> 停止</button>
+            <button v-else class="btn btn-sm" @click="act({ id: detail.id, name: detail.name, image:'', state:'stopped', status:'', ports:'', created:0, compose_project:null } as Container,'start')"><AppIcon name="play" :size="13" /> 启动</button>
+            <button class="btn btn-sm" @click="refreshDetail"><AppIcon name="refresh" :size="13" /> 刷新</button>
           </template>
           <button class="btn btn-sm" @click="closeDetail()">关闭</button>
         </div>
@@ -760,14 +808,20 @@ onMounted(load)
               <option :value="100000">全部</option>
             </select>
             <button :class="['btn', 'btn-sm', logFollowing ? 'btn-primary' : '']" @click="toggleFollow">
-              {{ logFollowing ? '⏹ 停止跟随' : '▶ 实时跟随' }}
+              <AppIcon :name="logFollowing ? 'stop' : 'play'" :size="13" /> {{ logFollowing ? '停止跟随' : '实时跟随' }}
             </button>
             <span v-if="logFollowing" class="badge badge-ok small">● 实时</span>
-            <button class="btn btn-sm" @click="loadLogs" :disabled="logFollowing">🔄 刷新</button>
-            <button class="btn btn-sm" @click="copyDetailLogs" :disabled="!logs">复制</button>
+            <button class="btn btn-sm" @click="loadLogs" :disabled="logFollowing"><AppIcon name="refresh" :size="13" /> 刷新</button>
+            <input v-model="logQuery" class="input" style="max-width:200px" placeholder="过滤日志（支持正则）" />
+            <span v-if="logMatchCount >= 0" class="badge badge-info small">{{ logMatchCount }} 行匹配</span>
+            <div class="spacer" />
+            <label class="small row" style="gap:6px; user-select:none"><input v-model="logAutoScroll" type="checkbox" /> 自动滚动</label>
+            <button class="btn btn-sm" @click="copyDetailLogs" :disabled="!logs"><AppIcon name="copy" :size="13" /> 复制</button>
+            <button class="btn btn-sm" @click="exportLogs" :disabled="!detail"><AppIcon name="download" :size="13" /> 导出</button>
           </div>
           <div v-if="logLoading" class="row" style="margin:16px 0"><span class="spinner"/> 加载日志...</div>
-          <pre v-else ref="logEl" class="log-viewer" style="max-height:52vh">{{ logs || '(暂无日志)' }}</pre>
+          <pre v-else ref="logEl" class="log-viewer" style="max-height:52vh">{{ filteredLogText || (logQuery ? '(无匹配行)' : '(暂无日志)') }}</pre>
+          <div class="small muted" style="margin-top:6px">共 {{ logLines.length }} 行{{ logQuery ? ` · 过滤后 ${logMatchCount} 行` : '' }}</div>
         </div>
 
         <!-- 终端（交互式 PTY） -->
@@ -800,7 +854,7 @@ onMounted(load)
                 :disabled="!termConnected"
                 @keydown.enter="onTermEnter"
               />
-              <button class="btn btn-sm" @click="sendTerm('\u0003')" :disabled="!termConnected" title="发送 Ctrl+C">⏹ Ctrl+C</button>
+              <button class="btn btn-sm" @click="sendTerm('\u0003')" :disabled="!termConnected" title="发送 Ctrl+C"><AppIcon name="stop" :size="13" /> Ctrl+C</button>
               <button class="btn btn-primary" @click="onTermEnter" :disabled="!termConnected || !termInput">发送</button>
             </div>
           </template>
@@ -835,7 +889,7 @@ onMounted(load)
     <!-- 提交为镜像弹窗 -->
     <div v-if="commitOpen" class="overlay" @click.self="commitOpen=false">
       <div class="modal" style="width:min(480px,92vw)">
-        <h3>📦 提交容器为镜像</h3>
+        <h3><AppIcon name="box" :size="17" style="display:inline; vertical-align:-3px" /> 提交容器为镜像</h3>
         <div class="small muted" style="margin-top:-6px; margin-bottom:14px">
           把「{{ commitTarget?.name }}」当前文件系统保存为镜像（docker commit），运行中的容器也可以提交
         </div>
@@ -864,7 +918,7 @@ onMounted(load)
     <!-- 重命名弹窗 -->
     <div v-if="renameOpen" class="overlay" @click.self="renameOpen=false">
       <div class="modal" style="width:min(440px,92vw)">
-        <h3>✏ 重命名容器</h3>
+        <h3><AppIcon name="edit" :size="16" style="display:inline; vertical-align:-3px" /> 重命名容器</h3>
         <div class="field" style="margin-top:12px">
           <label>新名称</label>
           <input v-model="renameName" class="input mono" @keyup.enter="doRename" />

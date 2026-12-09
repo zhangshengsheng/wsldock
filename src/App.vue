@@ -6,6 +6,7 @@ import { useAppStore } from '@/stores/app'
 import { call } from '@/services/tauri'
 import TaskDrawer from '@/components/TaskDrawer.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import CommandPalette from '@/components/CommandPalette.vue'
 
 const appVersion = ref('')
 
@@ -19,6 +20,9 @@ const navGroups = [
 ]
 
 const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
+
+// 命令面板（Ctrl+K）
+const palette = ref<InstanceType<typeof CommandPalette> | null>(null)
 
 // 通知面板
 const notifOpen = ref(false)
@@ -109,8 +113,8 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
             <span v-if="store.loading" class="spinner" />
             <AppIcon v-else name="refresh" :size="15" /> 刷新状态
           </button>
-          <button class="btn" :title="store.dark ? '切换到浅色' : '切换到深色'" @click="store.dark = !store.dark">
-            {{ store.dark ? '☀' : '🌙' }}
+          <button class="btn" :title="store.dark ? '切换到浅色' : '切换到深色'" @click="store.dark = !store.dark" style="justify-content:center">
+            <AppIcon :name="store.dark ? 'sun' : 'moon'" :size="15" />
           </button>
         </div>
         <div class="small muted" style="margin-top:8px; text-align:center">{{ appVersion ? `v${appVersion}` : '' }} · Tauri 2</div>
@@ -130,7 +134,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
         <!-- 通知中心 -->
         <div class="notif-area" style="position:relative">
           <button class="btn btn-sm" title="Docker 事件通知" @click.stop="toggleNotif">
-            🔔
+            <AppIcon name="bell" :size="15" />
             <span v-if="store.unreadEvents" class="notif-badge">{{ store.unreadEvents > 99 ? '99+' : store.unreadEvents }}</span>
           </button>
           <div v-if="notifOpen" class="notif-panel">
@@ -155,6 +159,10 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
         </span>
         <span v-if="store.health?.docker_version" class="small muted mono">{{ store.health.docker_version }}</span>
         <button class="btn btn-sm" @click="store.refreshHealth()"><AppIcon name="refresh" :size="14" /> 刷新</button>
+        <button class="btn btn-sm" title="全局搜索（Ctrl+K）" @click="palette?.open()">
+          <AppIcon name="search" :size="14" /> <span class="cp-hint">Ctrl K</span>
+        </button>
+        <CommandPalette ref="palette" />
       </header>
 
       <main class="content">
@@ -165,6 +173,14 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
     </div>
 
     <TaskDrawer />
+
+    <!-- 全局 Toast（借鉴 Arcane：统一操作反馈，右下角浮现） -->
+    <div class="toast-area">
+      <div v-for="t in store.toasts" :key="t.id" :class="['toast', `toast-${t.type}`]" @click="store.dismissToast(t.id)">
+        <span class="toast-dot" />
+        <span>{{ t.text }}</span>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -201,4 +217,46 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
   border-bottom: 1px solid var(--border);
 }
 .notif-item:last-child { border-bottom: none; }
+
+.cp-hint {
+  font-size: 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: var(--text-2);
+}
+
+.toast-area {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 300;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 380px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-1, #fff);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0,0,0,.18);
+  font-size: 13px;
+  cursor: pointer;
+  animation: toast-in .18s ease-out;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.toast-ok .toast-dot { background: #22c55e; }
+.toast-err .toast-dot { background: #ef4444; }
+.toast-info .toast-dot { background: #3b82f6; }
 </style>

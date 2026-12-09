@@ -153,6 +153,23 @@ pub async fn docker_get_logs(id: String, tail: u32, timestamps: bool, state: Sta
     }
 }
 
+/// 导出容器日志到本地文件（借鉴 Dozzle/Portainer 的日志下载能力）。
+#[tauri::command]
+pub async fn docker_export_logs(id: String, tail: u32, path: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let path_clone = path.clone();
+    let result = run_blocking(move || {
+        let logs = client.container_logs(&id, tail, true)?;
+        std::fs::write(&path_clone, logs.as_bytes()).map_err(|e| format!("写入文件失败: {}", e))?;
+        Ok::<usize, String>(logs.len())
+    })
+    .await;
+    match result {
+        Ok(bytes) => ok(serde_json::json!({ "path": path, "bytes": bytes })),
+        Err(e) => err(ApiError::new("EXPORT_LOGS_FAILED", "导出日志失败").with_detail(e).retryable(false)),
+    }
+}
+
 #[tauri::command]
 pub async fn docker_exec_container(
     id: String,

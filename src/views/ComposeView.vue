@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { call, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import type { Container } from '@/types'
 
 const store = useAppStore()
@@ -167,9 +168,9 @@ onMounted(async () => {
                   style="margin-top:10px; width:100%; min-height:280px; font-size:12.5px; line-height:1.5; resize:vertical" />
         <div v-if="editorErr" class="error-panel" style="margin-top:10px">{{ editorErr }}</div>
         <div class="row" style="margin-top:12px; flex-wrap:wrap">
-          <button class="btn btn-sm btn-primary" @click="composeOp('up')" :disabled="opRunning || !composeAvailable">▶ Up（启动/重建）</button>
+          <button class="btn btn-sm btn-primary" @click="composeOp('up')" :disabled="opRunning || !composeAvailable"><AppIcon name="play" :size="13" /> Up（启动/重建）</button>
           <button class="btn btn-sm" @click="composeOp('restart')" :disabled="opRunning || !composeAvailable">↻ Restart</button>
-          <button class="btn btn-sm btn-danger" @click="confirmAction='down'" :disabled="opRunning || !composeAvailable">⏹ Down（停止并移除）</button>
+          <button class="btn btn-sm btn-danger" @click="confirmAction='down'" :disabled="opRunning || !composeAvailable"><AppIcon name="stop" :size="13" /> Down（停止并移除）</button>
         </div>
         <div v-if="opLog.length" class="log-viewer" style="margin-top:12px; max-height:220px">{{ opLog.join('\n') }}</div>
       </template>

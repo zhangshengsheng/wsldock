@@ -44,6 +44,24 @@ const ICONS: Record<string, string> = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   logo:
     '<path d="M12 2.5 3.5 7.2v9.6L12 21.5l8.5-4.7V7.2Z"/><path d="M7.5 10.5h9M7.5 13.8h5.5"/>',
+  // 动作（借鉴 Dozzle：每个动作一个图标，全站统一）
+  terminal:
+    '<path d="m6 8 4 4-4 4"/><path d="M12 17h6"/><rect x="2" y="3" width="20" height="18" rx="2.5"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>',
+  file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/><path d="M9 14h6M9 17.5h4"/>',
+  edit: '<path d="M17 3.5a2.1 2.1 0 0 1 3 3L8 18.5l-4 1 1-4Z"/>',
+  clone: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/>',
+  kill: '<path d="M13 2 4.5 13.5h6L11 22l8.5-11.5h-6Z"/>',
+  pause: '<rect x="6.5" y="4.5" width="3.5" height="15" rx="1"/><rect x="14" y="4.5" width="3.5" height="15" rx="1"/>',
+  restart: '<path d="M3 12a9 9 0 1 0 2.6-6.4"/><path d="M3 3v6h6"/>',
+  box: '<path d="M21 8v8a2 2 0 0 1-1 1.73l-7 4a2 2 0 0 1-2 0l-7-4A2 2 0 0 1 3 16V8a2 2 0 0 1 1-1.73l7-4a2 2 0 0 1 2 0l7 4A2 2 0 0 1 21 8Z"/><path d="M3.3 7 12 12l8.7-5"/><path d="M12 12v10"/>',
+  more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  filter: '<path d="M3 5h18l-7 8v5.5L10 21v-8Z"/>',
+  broom: '<path d="m19 3-7 7"/><path d="M12 10 5.5 16.5a4.6 4.6 0 0 0 6.5 6.5c3-3 3.5-6 2.5-9.5"/><path d="m14 15 5-5"/>',
+  chevD: '<path d="m6 9 6 6 6-6"/>',
 }
 
 const path = () => ICONS[props.name] || ICONS.dashboard
