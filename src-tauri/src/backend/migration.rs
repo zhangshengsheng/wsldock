@@ -71,44 +71,86 @@ echo CONTAINERS=$(ls -1 /var/lib/docker/containers 2>/dev/null | wc -l)
 echo VOLUMES=$(ls -1 /var/lib/docker/volumes 2>/dev/null | wc -l)
 "#;
     let out = run_in_distro(DD_DATA_DISTRO, script);
-    let mut inv = MigrationInventory {
-        raw: out.stdout.clone(),
-        ..Default::default()
-    };
-    for line in out.stdout.lines() {
-        let line = line.trim();
-        if let Some(v) = line.strip_prefix("IMAGES=") {
-            inv.images = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("CONTAINERS=") {
-            inv.containers = v.trim().parse().unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("VOLUMES=") {
-            inv.volumes = v.trim().parse().unwrap_or(0);
-        }
-    }
-    inv
+    parse_inventory(&out.stdout, true)
 }
 
 /// 迁移 Docker Desktop 数据到目标 WSL 发行版。
-/// 流程：
-///  1. 在目标发行版停止 docker
-///  2. 从 docker-desktop-data 打包 /var/lib/docker 到 Windows 临时目录
-///  3. 在目标发行版解包到 /var/lib/docker（先备份原目录）
-///  4. 修复权限并启动 docker
 ///
-/// log 回调用于实时输出进度。
+/// ⚠️ 本方法是「原始 /var/lib/docker 复制」（V2.0 方案模式 E），仅作灾难恢复后备；
+/// 逻辑迁移（模式 A/B）将在 Phase 5 实现。这里强制多重预检：
+///  1. Docker Desktop 应用进程与源引擎（docker-desktop 内 dockerd）必须已停止
+///     —— 源引擎运行时热拷贝 overlay2 会得到不一致快照（V2.0 §7.2.5）
+///  2. tar 路径不允许包含引号/分号（参数化前置校验）
+///  3. 打包后计算 SHA-256，解包前在目标发行版侧复核（校验 /mnt 传输完整性）
+///  4. 解包用 --numeric-owner 保留属主；**不再执行 chown -R root:root**
+///     —— 原实现会破坏全部 UID/GID，导入后数据库卷会因权限失真无法启动
+///  5. 失败时目标端保留 /var/lib/docker.bak.* 备份，可手动恢复
 pub fn migrate_dd_data<F>(target_distro: &str, tar_path: &str, mut log: F) -> CmdOutcome
 where
     F: FnMut(&str),
 {
+    // ── 预检 1：Docker Desktop 应用进程不得在运行 ──
+    log("[预检] 检查 Docker Desktop 是否已完全退出...");
+    let tasklist = run_program("tasklist.exe", &["/FI", "IMAGENAME eq Docker Desktop.exe", "/FO", "CSV", "/NH"]);
+    if tasklist.stdout.contains("Docker Desktop.exe") {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "Docker Desktop 正在运行。请先完全退出 Docker Desktop（托盘图标 → Quit Docker Desktop），\
+                     源引擎运行时拷贝数据目录会得到损坏的快照。"
+                .to_string(),
+        };
+    }
+
+    // ── 预检 2：源引擎 dockerd 不得在运行 ──
+    log("[预检] 检查源引擎（docker-desktop 内 dockerd）...");
+    let engine_distro_exists = wsl::list_distros()
+        .iter()
+        .any(|d| d.name.eq_ignore_ascii_case(DD_ENGINE_DISTRO));
+    if !engine_distro_exists {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "未找到 docker-desktop 发行版，Docker Desktop 数据不存在或已被删除。".to_string(),
+        };
+    }
+    let src_probe = run_in_distro(
+        DD_ENGINE_DISTRO,
+        "if pgrep -x dockerd >/dev/null 2>&1; then echo SRC_RUNNING; else echo SRC_STOPPED; fi",
+    );
+    if src_probe.stdout.contains("SRC_RUNNING") {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "docker-desktop 发行版内 dockerd 仍在运行。请退出 Docker Desktop 后重试；\
+                     若已退出仍报此错，可执行 wsl --shutdown 后等 10 秒再试。"
+                .to_string(),
+        };
+    }
+
+    // ── 预检 3：路径安全（引号/分号会破坏脚本参数化）──
+    if tar_path.contains('\'') || tar_path.contains('"') || tar_path.contains(';') {
+        return CmdOutcome {
+            success: false,
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "目标路径包含非法字符（引号/分号），请更换备份目录。".to_string(),
+        };
+    }
+
     // 1) 停止目标 docker
-    log("[1/6] 停止目标发行版的 Docker 服务...");
+    log("[1/7] 停止目标发行版的 Docker 服务...");
     let _ = super::docker::stop_engine(target_distro);
 
-    // 2) 从 DD 数据发行版打包
-    log("[2/6] 从 docker-desktop-data 打包 /var/lib/docker ...");
+    // 2) 从 DD 数据发行版打包，并计算 SHA-256
+    log("[2/7] 从 docker-desktop-data 打包 /var/lib/docker（可能需要数分钟）...");
     let win_path = to_wsl_path(tar_path);
     let pack_script = format!(
-        "mkdir -p $(dirname '{p}'); tar czf '{p}' -C /var/lib docker 2>/dev/null; echo EXIT=$?; ls -lh '{p}' 2>/dev/null",
+        "mkdir -p $(dirname '{p}'); tar czf '{p}' --numeric-owner -C /var/lib docker 2>/dev/null; \
+         echo EXIT=$?; sha256sum '{p}' 2>/dev/null | cut -d' ' -f1; ls -lh '{p}' 2>/dev/null",
         p = win_path
     );
     let pack = run_in_distro(DD_DATA_DISTRO, &pack_script);
@@ -121,9 +163,49 @@ where
             stderr: "打包 Docker Desktop 数据失败".to_string(),
         };
     }
+    // 打包输出中 64 位十六进制行即 SHA-256
+    let src_hash = pack
+        .stdout
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("")
+        .to_string();
+    if src_hash.is_empty() {
+        return CmdOutcome {
+            success: false,
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "未能计算打包文件 SHA-256，为安全起见中止迁移。".to_string(),
+        };
+    }
+    log(&format!("[2/7] 打包完成，SHA-256: {}", &src_hash[..16.min(src_hash.len())]));
 
-    // 3) 在目标发行版备份并解包
-    log("[3/6] 在目标发行版备份原 /var/lib/docker ...");
+    // 3) 在目标发行版侧复核哈希（验证 /mnt 传输路径完整性）
+    log("[3/7] 校验备份文件完整性...");
+    let verify_script = format!("sha256sum '{p}' 2>/dev/null | cut -d' ' -f1", p = win_path);
+    let verify = run_in_distro(target_distro, &verify_script);
+    let dst_hash = verify.stdout.trim().to_string();
+    if dst_hash != src_hash {
+        let dst_short = if dst_hash.is_empty() {
+            "无".to_string()
+        } else {
+            dst_hash[..16.min(dst_hash.len())].to_string()
+        };
+        return CmdOutcome {
+            success: false,
+            code: Some(1),
+            stdout: String::new(),
+            stderr: format!(
+                "备份文件校验失败：源 {} ≠ 目标 {}。/mnt 路径传输可能不完整，已中止（源数据未动）。",
+                &src_hash[..16.min(src_hash.len())],
+                dst_short
+            ),
+        };
+    }
+
+    // 4) 目标端备份原 /var/lib/docker
+    log("[4/7] 在目标发行版备份原 /var/lib/docker ...");
     let backup_script = r#"
 if [ -d /var/lib/docker ]; then
   ts=$(date +%Y%m%d_%H%M%S)
@@ -135,9 +217,11 @@ fi
     let backup = run_in_distro(target_distro, backup_script);
     log(&backup.combined());
 
-    log("[4/6] 导入数据到目标发行版 /var/lib/docker ...");
+    // 5) 解包（--numeric-owner 保留属主，不再 chown）
+    log("[5/7] 导入数据到目标发行版 /var/lib/docker ...");
     let unpack_script = format!(
-        "mkdir -p /var/lib; tar xzf '{p}' -C /var/lib && echo UNPACK_OK; rm -f '{p}'",
+        "mkdir -p /var/lib; tar xzf '{p}' --numeric-owner -C /var/lib && echo UNPACK_OK; \
+         test -d /var/lib/docker/image && echo IMAGE_DIR_OK",
         p = win_path
     );
     let unpack = run_in_distro(target_distro, &unpack_script);
@@ -147,19 +231,33 @@ fi
             success: false,
             code: Some(1),
             stdout: String::new(),
-            stderr: "导入数据失败，原数据已备份为 /var/lib/docker.bak.*".to_string(),
+            stderr: "导入数据失败。原数据已备份为 /var/lib/docker.bak.*，\
+                     可手动恢复：停止目标 docker → rm -rf /var/lib/docker → mv 备份目录回 /var/lib/docker"
+                .to_string(),
         };
     }
+    if !unpack.stdout.contains("IMAGE_DIR_OK") {
+        log("⚠ 未检测到 /var/lib/docker/image 目录，导入内容可能不完整，请检查备份。");
+    }
+    let _ = run_in_distro(target_distro, &format!("rm -f '{p}'", p = win_path));
 
-    // 5) 修复权限（root 拥有）
-    log("[5/6] 修复数据目录权限...");
-    let _ = run_in_distro(target_distro, "chown -R root:root /var/lib/docker 2>/dev/null; chmod -R a+rX /var/lib/docker 2>/dev/null; echo OK");
+    // 6) 权限保持：tar --numeric-owner 已保留原属主，不再 chown/chmod
+    //    （原实现的 chown -R root:root 会破坏 UID/GID，导致数据库卷无法启动）
 
-    // 6) 启动 docker
-    log("[6/6] 启动目标发行版 Docker 服务...");
+    // 7) 启动 docker 并验证
+    log("[6/7] 启动目标发行版 Docker 服务...");
     let start = super::docker::start_engine(target_distro);
     log(&start.combined());
+
+    log("[7/7] 验证引擎与数据...");
     let running = super::docker::is_engine_running(target_distro);
+    if running {
+        let inv = inspect_target_data(target_distro);
+        log(&format!(
+            "引擎已启动。目标端数据：{} 镜像 / {} 容器 / {} 卷",
+            inv.images, inv.containers, inv.volumes
+        ));
+    }
 
     CmdOutcome {
         success: running,
@@ -168,9 +266,41 @@ fi
         stderr: if running {
             String::new()
         } else {
-            "数据已导入但引擎未启动，请手动检查".to_string()
+            "数据已导入但引擎未启动。常见原因：存储驱动不兼容或数据布局差异。\
+             原数据保留在 /var/lib/docker.bak.*，可按上述说明恢复。"
+                .to_string()
         },
     }
+}
+
+/// 统计指定发行版 /var/lib/docker 内的对象数量（迁移后验证用）。
+fn inspect_target_data(distro: &str) -> MigrationInventory {
+    let script = r#"
+echo IMAGES=$(ls -1 /var/lib/docker/image/overlay2/imagedb/content/sha256 2>/dev/null | wc -l)
+echo CONTAINERS=$(ls -1 /var/lib/docker/containers 2>/dev/null | wc -l)
+echo VOLUMES=$(ls -1 /var/lib/docker/volumes 2>/dev/null | wc -l)
+"#;
+    let out = run_in_distro(distro, script);
+    parse_inventory(&out.stdout, true)
+}
+
+/// 解析 KEY=NUMBER 形式的清单输出。
+fn parse_inventory(text: &str, keep_raw: bool) -> MigrationInventory {
+    let mut inv = MigrationInventory {
+        raw: if keep_raw { text.to_string() } else { String::new() },
+        ..Default::default()
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("IMAGES=") {
+            inv.images = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("CONTAINERS=") {
+            inv.containers = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("VOLUMES=") {
+            inv.volumes = v.trim().parse().unwrap_or(0);
+        }
+    }
+    inv
 }
 
 /// 把 Windows 路径转换为 WSL 内可访问的路径（C:\... → /mnt/c/...）。

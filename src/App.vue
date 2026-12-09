@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onMounted, computed, watch } from 'vue'
+import { onMounted, ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { getVersion } from '@tauri-apps/api/app'
 import { useAppStore } from '@/stores/app'
 import { call } from '@/services/tauri'
 import TaskDrawer from '@/components/TaskDrawer.vue'
 import AppIcon from '@/components/AppIcon.vue'
+
+const appVersion = ref('')
 
 const router = useRouter()
 const route = useRoute()
@@ -19,6 +22,7 @@ const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
 
 onMounted(async () => {
   document.documentElement.classList.toggle('dark', store.dark)
+  getVersion().then(v => { appVersion.value = v }).catch(() => {})
   // 事件监听失败不应阻断后续状态加载
   try {
     await store.setupEventListeners()
@@ -83,7 +87,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
             {{ store.dark ? '☀' : '🌙' }}
           </button>
         </div>
-        <div class="small muted" style="margin-top:8px; text-align:center">v0.2.0 · Tauri 2</div>
+        <div class="small muted" style="margin-top:8px; text-align:center">{{ appVersion ? `v${appVersion}` : '' }} · Tauri 2</div>
       </div>
     </aside>
 

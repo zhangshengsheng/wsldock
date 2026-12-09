@@ -52,10 +52,23 @@ jobs:
           name: wsldock-windows
           path: dist/*
 
-      # 打 v* 标签时自动创建 Release 并附带 MSI
-      - name: Release
+      # 打 v* 标签时自动创建正式 Release 并附带 MSI
+      - name: Release (v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/wsldock_*.msi
           generate_release_notes: true
+
+      # 推送到 main 时更新 dev 预发布版（同一 Release 反复覆盖更新）
+      - name: Dev release (main)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev
+          name: "开发版 (dev)"
+          prerelease: true
+          body: |
+            每次推送到 main 自动构建并更新本 Release。MSI 为最新开发版。
+            正式版本请看带 v 前缀标签的 Release（如 v0.2.1）。
+          files: dist/wsldock_*.msi

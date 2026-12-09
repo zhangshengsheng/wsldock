@@ -114,7 +114,11 @@ onMounted(load)
     <!-- 迁移 -->
     <div class="card" style="margin-top:14px">
       <div class="card-title">① 迁移 Docker Desktop 数据到 WSL Docker</div>
-      <div class="small muted">把 docker-desktop-data 的 /var/lib/docker 导入到目标发行版（需已安装 Docker）。迁移会先备份原数据。</div>
+      <div class="small muted">把 docker-desktop-data 的 /var/lib/docker 导入到目标发行版（需已安装 Docker）。</div>
+      <div class="badge badge-warn" style="margin-top:8px">
+        ⚠ 原始数据盘复制方式（灾难恢复级）：迁移前会强制预检——Docker Desktop 必须已完全退出（含引擎进程），
+        打包后做 SHA-256 传输校验；属主/权限按原样保留。日常迁移建议等待后续版本提供的逻辑迁移向导。
+      </div>
       <div class="grid-2" style="margin-top:12px">
         <div class="field"><label>目标发行版</label><input v-model="targetDistro" class="input" placeholder="Ubuntu" /></div>
         <div class="field"><label>临时归档路径</label><div class="row"><input v-model="tarPath" class="input" placeholder="C:/Windows/Temp/dd-docker-data.tar.gz" /><button class="btn btn-sm" @click="pickTar">选择</button></div></div>

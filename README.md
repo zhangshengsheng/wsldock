@@ -63,7 +63,7 @@ npx tauri build --no-bundle   # 仅 exe
 # 产物：src-tauri/target/release/wsldock.exe
 
 npx tauri build               # exe + MSI 安装包
-# 产物：src-tauri/target/release/bundle/msi/wsldock_0.2.0_x64_zh-CN.msi
+# 产物：src-tauri/target/release/bundle/msi/wsldock_0.2.1_x64_zh-CN.msi
 ```
 
 `tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`。

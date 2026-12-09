@@ -1,7 +1,7 @@
 //! Docker 在 WSL 发行版内的安装、配置与生命周期管理。
 
 use super::command::{
-    run_in_distro, run_in_distro_as_user, run_in_distro_streaming, run_program, CmdOutcome,
+    run_in_distro, run_in_distro_streaming, run_program, CmdOutcome,
 };
 use super::wsl;
 
