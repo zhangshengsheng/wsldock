@@ -245,6 +245,16 @@ code { font-size: .92em; }
   overflow-x: hidden;
 }
 
+/* 只有导航区滚动，品牌/状态卡/底部按钮固定 */
+.nav-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: 0 -6px;
+  padding: 0 6px;
+}
+
 /* 侧栏子项不参与压缩，避免窗口变矮时状态卡被裁切 */
 .sidebar > .brand,
 .sidebar > .engine-pill,
@@ -272,7 +282,7 @@ code { font-size: .92em; }
   font-size: 10px;
   color: var(--muted);
   font-weight: 700;
-  padding: 14px 10px 7px;
+  padding: 9px 10px 5px;
   letter-spacing: .09em;
   text-transform: uppercase;
 }
@@ -280,7 +290,7 @@ code { font-size: .92em; }
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 7.5px 12px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text-2);

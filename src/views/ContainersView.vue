@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { call, tryCall } from '@/services/tauri'
+import { ref, computed, onMounted, watch } from 'vue'
+import { call, tryCall, callRetry, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { Container } from '@/types'
@@ -35,8 +35,10 @@ const noResult = computed(() => !loading.value && all.value.length > 0 && filter
 
 async function load() {
   loading.value = true; error.value = ''
-  try { all.value = await call<Container[]>('docker_list_containers', { all: true }) }
-  catch (e) { error.value = (e as Error).message }
+  try { all.value = await callRetry<Container[]>('docker_list_containers', { all: true }) }
+  catch (e) {
+    error.value = errorText(e) + (store.apiOnline ? '' : ' · 引擎未连接，请先在「设置」中启动引擎')
+  }
   finally { loading.value = false }
 }
 
@@ -45,7 +47,7 @@ async function act(c: Container, action: string) {
   try {
     await call(`docker_${action}_container`, { id: c.id })
     await load()
-  } catch (e) { error.value = (e as Error).message }
+  } catch (e) { error.value = errorText(e) }
 }
 
 async function batchAct(action: string) {
@@ -59,7 +61,7 @@ async function batchAct(action: string) {
     }
     selected.value.clear()
     await load()
-  } catch (e) { error.value = (e as Error).message }
+  } catch (e) { error.value = errorText(e) }
 }
 
 async function doRemove() {
@@ -68,7 +70,7 @@ async function doRemove() {
     notice.value = `已删除 ${removeTarget.value.length} 个容器`
     removeTarget.value = []; selected.value.clear()
     await load()
-  } catch (e) { error.value = (e as Error).message }
+  } catch (e) { error.value = errorText(e) }
 }
 
 async function showLogs(c: Container) {
@@ -89,6 +91,8 @@ function copyLogs() {
   navigator.clipboard.writeText(logs.value)
 }
 
+// 引擎上线后自动补拉
+watch(() => store.apiOnline, (online) => { if (online && !all.value.length) load() })
 onMounted(load)
 </script>
 

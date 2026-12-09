@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { call, AppError } from '@/services/tauri'
+import { ref, computed, onMounted, watch } from 'vue'
+import { call, callRetry, errorText, AppError } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { ImageInfo } from '@/types'
@@ -23,8 +23,10 @@ const filtered = computed(() => {
 
 async function load() {
   loading.value = true; error.value = ''
-  try { images.value = await call<ImageInfo[]>('docker_list_images') }
-  catch (e) { error.value = (e as Error).message }
+  try { images.value = await callRetry<ImageInfo[]>('docker_list_images') }
+  catch (e) {
+    error.value = errorText(e) + (store.apiOnline ? '' : ' · 引擎未连接，请先在「设置」中启动引擎')
+  }
   finally { loading.value = false }
 }
 
@@ -59,6 +61,8 @@ async function doRemove() {
   finally { removeTarget.value = null }
 }
 
+// 引擎上线后自动补拉，避免用户看到错误面板后还得手动重试
+watch(() => store.apiOnline, (online) => { if (online && !images.value.length) load() })
 onMounted(load)
 </script>
 

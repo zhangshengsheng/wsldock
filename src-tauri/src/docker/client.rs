@@ -1,7 +1,7 @@
 //! Docker Engine REST API 客户端（基于 reqwest blocking）。
 //!
-//! 通过 WSL 暴露的 tcp://127.0.0.1:2375 通信。所有调用带短超时，
-//! UI 侧应在后台线程调用，避免阻塞绘制。
+//! 通过 WSL 暴露的 tcp://127.0.0.1:2375 通信。默认 20 秒超时（WSL 冷启动时首个请求偏慢），
+//! 拉取镜像单独放宽到 15 分钟。所有调用应在后台线程执行，避免阻塞绘制。
 
 use super::models::{Container, EngineInfo, Image, Network, PullProgress, Volume};
 use crate::backend::docker::ENGINE_HTTP;
@@ -32,7 +32,9 @@ impl DockerClient {
     pub fn new(base: &str) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
-            timeout: Duration::from_secs(5),
+            // 5 秒对 WSL 冷启动偏紧：VM 刚唤醒时首个请求常在 5~15 秒返回，
+            // 会导致"获取列表失败"这类瞬时错误。列表/信息接口本身很轻，放宽到 20 秒。
+            timeout: Duration::from_secs(20),
             prefix_template: String::new(),
         }
     }

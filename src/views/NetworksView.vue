@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { call } from '@/services/tauri'
+import { callRetry, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 
 const store = useAppStore()
@@ -9,8 +9,8 @@ const loading = ref(false)
 const error = ref('')
 async function load() {
   loading.value = true; error.value = ''
-  try { items.value = await call<any[]>('docker_list_networks') }
-  catch (e) { error.value = (e as Error).message }
+  try { items.value = await callRetry<any[]>('docker_list_networks') }
+  catch (e) { error.value = errorText(e) }
   finally { loading.value = false }
 }
 onMounted(load)

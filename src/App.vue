@@ -59,24 +59,27 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
         </div>
       </div>
 
-      <template v-for="group in navGroups" :key="group.label">
-        <div class="nav-group">{{ group.label }}</div>
-        <a v-for="name in group.items" :key="name" class="nav-item" :class="{ active: isActive(name) }" @click="goto(name)">
-          <span class="icon">{{ metaOf(name).icon }}</span>
-          <span>{{ metaOf(name).title }}</span>
-        </a>
-      </template>
+      <div class="nav-scroll">
+        <template v-for="group in navGroups" :key="group.label">
+          <div class="nav-group">{{ group.label }}</div>
+          <a v-for="name in group.items" :key="name" class="nav-item" :class="{ active: isActive(name) }" @click="goto(name)">
+            <span class="icon">{{ metaOf(name).icon }}</span>
+            <span>{{ metaOf(name).title }}</span>
+          </a>
+        </template>
+      </div>
 
       <div class="sidebar-footer">
-        <button class="btn" style="width:100%; justify-content:center" @click="store.refreshHealth()" :disabled="store.loading">
-          <span v-if="store.loading" class="spinner" />
-          <span v-else>🔄</span> 刷新状态
-        </button>
-        <div class="row" style="margin-top:10px; justify-content:space-between">
-          <span class="small muted">主题</span>
-          <button class="btn btn-sm" @click="store.dark = !store.dark">{{ store.dark ? '☀ 浅色' : '🌙 深色' }}</button>
+        <div class="row" style="gap:8px">
+          <button class="btn" style="flex:1; justify-content:center" @click="store.refreshHealth()" :disabled="store.loading">
+            <span v-if="store.loading" class="spinner" />
+            <span v-else>🔄</span> 刷新状态
+          </button>
+          <button class="btn" :title="store.dark ? '切换到浅色' : '切换到深色'" @click="store.dark = !store.dark">
+            {{ store.dark ? '☀' : '🌙' }}
+          </button>
         </div>
-        <div class="small muted" style="margin-top:10px">v0.2.0 · Tauri 2</div>
+        <div class="small muted" style="margin-top:8px; text-align:center">v0.2.0 · Tauri 2</div>
       </div>
     </aside>
 

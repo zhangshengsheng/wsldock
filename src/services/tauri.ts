@@ -47,3 +47,33 @@ export async function tryCall<T>(cmd: string, args: Record<string, unknown> = {}
     return null
   }
 }
+
+/** 把后端错误转成可读文案：后端 message 是概览，真正原因在 detail 里 */
+export function errorText(e: unknown): string {
+  const err = e as AppError
+  if (err?.detail) return `${err.message || '调用失败'}（${err.detail}）`
+  return err?.message || String(e)
+}
+
+/**
+ * 带重试的调用。
+ * 用于"引擎刚启动/容器运行时短暂不可用"这类瞬时失败：dockerd 冷启动要十几秒，
+ * 用户此时点开列表会立刻失败，重试几次即可恢复，不必让用户手点重试。
+ */
+export async function callRetry<T>(
+  cmd: string,
+  args: Record<string, unknown> = {},
+  times = 3,
+  delay = 1200
+): Promise<T> {
+  let last: unknown
+  for (let i = 0; i < times; i++) {
+    try {
+      return await call<T>(cmd, args)
+    } catch (e) {
+      last = e
+      if (i < times - 1) await new Promise((r) => setTimeout(r, delay))
+    }
+  }
+  throw last
+}
