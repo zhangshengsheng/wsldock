@@ -56,6 +56,10 @@ pub fn run() {
             commands::docker::docker_export_image,
             commands::docker::docker_clone_container,
             commands::docker::docker_inspect_image,
+            commands::docker::docker_container_stats,
+            commands::docker::docker_prune,
+            commands::docker::docker_system_df,
+            commands::docker::docker_commit_container,
             // migration
             commands::migration::dd_detect,
             commands::migration::dd_migrate,

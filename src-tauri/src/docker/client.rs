@@ -558,6 +558,197 @@ impl DockerClient {
         Ok(clean_docker_log(&bytes))
     }
 
+    /// 容器资源使用快照（stats 单次采样，参考 lazydocker/Arcane）。
+    /// 返回 JSON：cpu_percent / mem_used / mem_limit / mem_percent / net_rx / net_tx / block_r / block_w
+    pub fn container_stats(&self, id: &str) -> Result<serde_json::Value, String> {
+        let client = self.http()?;
+        let path = format!("/containers/{}/stats?stream=false&one-shot=true", urlencode(id));
+        let resp = client
+            .get(self.url(&path))
+            .send()
+            .map_err(|e| format!("获取容器统计失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("获取容器统计失败: {}", resp.status()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+
+        // CPU% = (cpu_delta / system_delta) * online_cpus * 100
+        let cpu = v.get("cpu_stats").cloned().unwrap_or_default();
+        let precpu = v.get("precpu_stats").cloned().unwrap_or_default();
+        let total = cpu.pointer("/cpu_usage/total_usage").and_then(|x| x.as_u64()).unwrap_or(0);
+        let pretotal = precpu.pointer("/cpu_usage/total_usage").and_then(|x| x.as_u64()).unwrap_or(0);
+        let sys = cpu.get("system_cpu_usage").and_then(|x| x.as_u64()).unwrap_or(0);
+        let presys = precpu.get("system_cpu_usage").and_then(|x| x.as_u64()).unwrap_or(0);
+        let online = cpu.get("online_cpus").and_then(|x| x.as_f64()).unwrap_or(
+            cpu.pointer("/cpu_usage/percpu_usage")
+                .and_then(|x| x.as_array())
+                .map(|a| a.len() as f64)
+                .unwrap_or(1.0),
+        );
+        let cpu_delta = total.saturating_sub(pretotal) as f64;
+        let sys_delta = sys.saturating_sub(presys) as f64;
+        let cpu_percent = if sys_delta > 0.0 {
+            (cpu_delta / sys_delta) * online * 100.0
+        } else {
+            0.0
+        };
+
+        let mem = v.get("memory_stats").cloned().unwrap_or_default();
+        let usage = mem.get("usage").and_then(|x| x.as_u64()).unwrap_or(0);
+        let cache = mem
+            .pointer("/stats/cache")
+            .or_else(|| mem.pointer("/stats/inactive_file"))
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let mem_used = usage.saturating_sub(cache);
+        let mem_limit = mem.get("limit").and_then(|x| x.as_u64()).unwrap_or(0);
+        let mem_percent = if mem_limit > 0 {
+            mem_used as f64 / mem_limit as f64 * 100.0
+        } else {
+            0.0
+        };
+
+        // 网络 IO（所有网卡求和）
+        let (mut net_rx, mut net_tx) = (0u64, 0u64);
+        if let Some(map) = v.pointer("/networks").and_then(|x| x.as_object()) {
+            for iface in map.values() {
+                net_rx += iface.get("rx_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                net_tx += iface.get("tx_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+            }
+        }
+        // 块 IO（读/写字节求和）
+        let (mut block_r, mut block_w) = (0u64, 0u64);
+        if let Some(list) = v
+            .pointer("/blkio_stats/io_service_bytes_recursive")
+            .and_then(|x| x.as_array())
+        {
+            for e in list {
+                let op = e.get("op").and_then(|x| x.as_str()).unwrap_or("");
+                let val = e.get("value").and_then(|x| x.as_u64()).unwrap_or(0);
+                match op.to_ascii_uppercase().as_str() {
+                    "READ" | "R" => block_r += val,
+                    "WRITE" | "W" => block_w += val,
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "cpu_percent": (cpu_percent * 100.0).round() / 100.0,
+            "mem_used": mem_used,
+            "mem_limit": mem_limit,
+            "mem_percent": (mem_percent * 100.0).round() / 100.0,
+            "net_rx": net_rx,
+            "net_tx": net_tx,
+            "block_r": block_r,
+            "block_w": block_w,
+        }))
+    }
+
+    /// 清理未使用资源。kind: containers / images / volumes / networks。
+    /// 返回清理条数与释放字节数。
+    pub fn prune(&self, kind: &str) -> Result<(u64, u64), String> {
+        let client = self.http_with_timeout(Duration::from_secs(120))?;
+        let (path, body) = match kind {
+            "containers" => ("/containers/prune", None),
+            "images" => ("/images/prune", None),
+            "networks" => ("/networks/prune", None),
+            "volumes" => ("/volumes/prune", Some(serde_json::json!({}))),
+            _ => return Err(format!("未知的清理类型: {}", kind)),
+        };
+        let mut req = client.post(self.url(path));
+        if let Some(b) = &body {
+            req = req.json(b);
+        }
+        let resp = req.send().map_err(|e| format!("清理失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let reclaimed = v.get("SpaceReclaimed").and_then(|x| x.as_u64()).unwrap_or(0);
+        let deleted = match kind {
+            "containers" => v.pointer("/ContainersDeleted").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0),
+            "images" => v.pointer("/ImagesDeleted").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0),
+            "volumes" => v.pointer("/VolumesDeleted").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0),
+            "networks" => v.pointer("/NetworksDeleted").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0),
+            _ => 0,
+        } as u64;
+        Ok((deleted, reclaimed))
+    }
+
+    /// 引擎磁盘占用概览（GET /system/df）。
+    pub fn system_df(&self) -> Result<serde_json::Value, String> {
+        let client = self.http_with_timeout(Duration::from_secs(60))?;
+        let resp = client
+            .get(self.url("/system/df"))
+            .send()
+            .map_err(|e| format!("获取磁盘占用失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("获取磁盘占用失败: {}", resp.status()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let images = v.get("Images").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let containers = v.get("Containers").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let volumes = v.get("Volumes").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let image_size: u64 = images
+            .iter()
+            .map(|i| i.get("Size").and_then(|x| x.as_u64()).unwrap_or(0))
+            .sum();
+        let volume_size: u64 = volumes
+            .iter()
+            .map(|vol| {
+                vol.pointer("/UsageData/Size")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0)
+            })
+            .sum();
+        Ok(serde_json::json!({
+            "images": images.len(),
+            "images_size": image_size,
+            "containers": containers.len(),
+            "volumes": volumes.len(),
+            "volumes_size": volume_size,
+            "active_containers": v.get("Containers")
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter(|c| c.get("State").and_then(|s| s.as_str()) == Some("running")).count())
+                .unwrap_or(0),
+        }))
+    }
+
+    /// 把容器当前文件系统提交为新镜像（docker commit）。
+    pub fn commit_container(
+        &self,
+        id: &str,
+        repo: &str,
+        tag: &str,
+        author: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<String, String> {
+        let client = self.http_with_timeout(Duration::from_secs(300))?;
+        let mut q = format!("repo={}&tag={}", urlencode(repo), urlencode(tag));
+        if let Some(a) = author.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            q.push_str(&format!("&author={}", urlencode(a)));
+        }
+        if let Some(m) = message.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            q.push_str(&format!("&comment={}", urlencode(m)));
+        }
+        let resp = client
+            .post(self.url(&format!("/containers/{}/commit?{}", urlencode(id), q)))
+            .send()
+            .map_err(|e| format!("提交镜像失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("Id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .ok_or_else(|| "引擎未返回镜像 Id".to_string())
+    }
+
     /// 拉取镜像，返回逐行进度文本。
     pub fn pull_image(&self, image: &str) -> Result<Vec<String>, String> {
         // 拉取镜像可能持续数分钟，必须用长超时，不能沿用 5 秒的默认值。

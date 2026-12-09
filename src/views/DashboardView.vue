@@ -2,7 +2,8 @@
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
-import { call, tryCall } from '@/services/tauri'
+import { call, tryCall, errorText } from '@/services/tauri'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { EngineInfo, Container, ImageInfo } from '@/types'
 
 const router = useRouter()
@@ -13,6 +14,19 @@ const images = ref<ImageInfo[]>([])
 const networks = ref<unknown[]>([])
 const volumes = ref<unknown[]>([])
 const loadingStats = ref(false)
+
+// 磁盘占用（system df）与一键清理
+interface DfSummary {
+  images: number; images_size: number
+  containers: number
+  volumes: number; volumes_size: number
+  active_containers: number
+}
+const df = ref<DfSummary | null>(null)
+const pruneBusy = ref('')
+const pruneErr = ref('')
+const pruneTarget = ref<{ kind: string; label: string; warn: string } | null>(null)
+const pruneNotice = ref('')
 
 const runningCount = computed(() => containers.value.filter(c => c.state === 'running').length)
 const stoppedCount = computed(() => containers.value.filter(c => c.state !== 'running').length)
@@ -25,8 +39,28 @@ async function load() {
     images.value = await tryCall<ImageInfo[]>('docker_list_images') || []
     networks.value = await tryCall<unknown[]>('docker_list_networks') || []
     volumes.value = await tryCall<unknown[]>('docker_list_volumes') || []
+    df.value = await tryCall<DfSummary>('docker_system_df')
   }
   loadingStats.value = false
+}
+
+const pruneOptions = [
+  { kind: 'images', label: '未使用镜像', warn: '删除所有未被任何容器引用的镜像（含悬空镜像）。已停止容器引用的镜像不受影响。' },
+  { kind: 'containers', label: '已停止容器', warn: '删除所有已停止的容器，容器内未保存到镜像/卷的数据将丢失。' },
+  { kind: 'volumes', label: '未使用数据卷', warn: '删除所有未被任何容器引用的数据卷，卷内数据将永久丢失！请务必确认。' },
+  { kind: 'networks', label: '未使用网络', warn: '删除所有未被任何容器使用的自定义网络（内置 bridge/host/none 不受影响）。' },
+]
+
+async function doPrune() {
+  if (!pruneTarget.value || pruneBusy.value) return
+  const kind = pruneTarget.value.kind
+  pruneBusy.value = kind; pruneErr.value = ''; pruneTarget.value = null
+  try {
+    const r = await call<{ deleted: number; reclaimed: number }>('docker_prune', { kind })
+    pruneNotice.value = `✓ 已清理 ${r.deleted} 个${pruneOptions.find(o => o.kind === kind)?.label || '资源'}，释放 ${fmtSize(r.reclaimed)}`
+    await load()
+  } catch (e) { pruneErr.value = errorText(e) }
+  finally { pruneBusy.value = '' }
 }
 
 // 引擎上线后自动补拉数据（挂载时可能还没连上，之后要靠监听恢复，否则详情永远是空的）
@@ -107,6 +141,34 @@ function fmtSize(n: number) {
       </div>
     </div>
 
+    <!-- 磁盘占用与一键清理 -->
+    <div class="card" style="margin-top:16px">
+      <div class="row" style="margin-bottom:14px">
+        <div class="card-title" style="margin-bottom:0">磁盘占用</div>
+        <div class="spacer" />
+        <span v-if="df" class="small muted">共占用 {{ fmtSize(df.images_size + df.volumes_size) }}</span>
+      </div>
+      <div v-if="df" class="grid-2">
+        <div class="row" style="flex-wrap:wrap; gap:10px">
+          <div class="kv-row" style="min-width:220px"><span class="kv-key">镜像</span><span class="kv-val mono">{{ df.images }} 个 · {{ fmtSize(df.images_size) }}</span></div>
+          <div class="kv-row" style="min-width:220px"><span class="kv-key">数据卷</span><span class="kv-val mono">{{ df.volumes }} 个 · {{ fmtSize(df.volumes_size) }}</span></div>
+          <div class="kv-row" style="min-width:220px"><span class="kv-key">容器</span><span class="kv-val mono">{{ df.active_containers }} 运行 / {{ df.containers }} 总计</span></div>
+        </div>
+        <div class="row" style="flex-wrap:wrap; gap:8px; align-items:flex-start">
+          <button
+            v-for="o in pruneOptions" :key="o.kind"
+            class="btn btn-sm" :disabled="pruneBusy === o.kind"
+            @click="pruneTarget = o"
+          >
+            <span v-if="pruneBusy === o.kind" class="spinner" /> 🧹 清理{{ o.label }}
+          </button>
+        </div>
+      </div>
+      <div v-else class="muted small">引擎离线，暂无磁盘数据</div>
+      <div v-if="pruneNotice" class="badge badge-ok" style="margin-top:12px">{{ pruneNotice }}</div>
+      <div v-if="pruneErr" class="error-panel" style="margin-top:12px">{{ pruneErr }}</div>
+    </div>
+
     <!-- 环境体检 -->
     <div class="card" style="margin-top:16px">
       <div class="row" style="margin-bottom:14px">
@@ -164,5 +226,16 @@ function fmtSize(n: number) {
         </div>
       </div>
     </div>
+
+    <!-- 清理确认 -->
+    <ConfirmDialog
+      :open="!!pruneTarget"
+      title="⚠ 确认清理"
+      :message="pruneTarget?.warn || ''"
+      confirm-text="确认清理"
+      danger
+      @confirm="doPrune"
+      @cancel="pruneTarget=null"
+    />
   </div>
 </template>

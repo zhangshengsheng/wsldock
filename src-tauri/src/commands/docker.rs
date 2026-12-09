@@ -310,3 +310,50 @@ pub async fn docker_inspect_image(name: String, state: State<'_, AppState>) -> A
         Err(e) => err(ApiError::new("INSPECT_FAILED", "获取镜像详情失败").with_detail(e).retryable(true)),
     }
 }
+
+/// 容器资源使用快照（CPU/内存/网络/块 IO）。
+#[tauri::command]
+pub async fn docker_container_stats(id: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.container_stats(&id)).await {
+        Ok(v) => ok(v),
+        Err(e) => err(ApiError::new("STATS_FAILED", "获取容器统计失败").with_detail(e).retryable(true)),
+    }
+}
+
+/// 清理未使用资源。kind: containers / images / volumes / networks。
+#[tauri::command]
+pub async fn docker_prune(kind: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.prune(&kind)).await {
+        Ok((deleted, reclaimed)) => ok(serde_json::json!({ "deleted": deleted, "reclaimed": reclaimed })),
+        Err(e) => err(ApiError::new("PRUNE_FAILED", "清理失败").with_detail(e)),
+    }
+}
+
+/// 引擎磁盘占用概览。
+#[tauri::command]
+pub async fn docker_system_df(state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.system_df()).await {
+        Ok(v) => ok(v),
+        Err(e) => err(ApiError::new("DF_FAILED", "获取磁盘占用失败").with_detail(e).retryable(true)),
+    }
+}
+
+/// 容器提交为镜像（docker commit）。
+#[tauri::command]
+pub async fn docker_commit_container(
+    id: String,
+    repo: String,
+    tag: String,
+    author: Option<String>,
+    message: Option<String>,
+    state: State<'_, AppState>,
+) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.commit_container(&id, &repo, &tag, author.as_deref(), message.as_deref())).await {
+        Ok(image_id) => ok(serde_json::json!({ "image_id": image_id })),
+        Err(e) => err(ApiError::new("COMMIT_FAILED", "提交镜像失败").with_detail(e)),
+    }
+}

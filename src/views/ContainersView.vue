@@ -32,6 +32,89 @@ function onDocClick(e: MouseEvent) {
 onMounted(() => document.addEventListener('click', onDocClick))
 onUnmounted(() => document.removeEventListener('click', onDocClick))
 
+// ==================== 资源监控（参考 lazydocker/Arcane：列表实时 CPU/内存） ====================
+interface StatsSnap {
+  cpu_percent: number
+  mem_used: number
+  mem_limit: number
+  mem_percent: number
+  net_rx: number
+  net_tx: number
+  block_r: number
+  block_w: number
+}
+const statsOn = ref(true)
+const stats = ref<Record<string, StatsSnap>>({})
+let statsTimer: number | undefined
+
+function fmtBytes(n: number): string {
+  if (!n) return '0 B'
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']
+  let i = 0
+  let v = n
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++ }
+  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${u[i]}`
+}
+
+async function pollStats() {
+  if (!statsOn.value || !store.apiOnline || loading.value) return
+  const running = all.value.filter(c => c.state === 'running')
+  const results: Record<string, StatsSnap> = {}
+  await Promise.all(running.map(async c => {
+    try {
+      const s = await call<StatsSnap>('docker_container_stats', { id: c.id })
+      results[c.id] = s
+    } catch { /* 容器刚好退出等情况，忽略本轮 */ }
+  }))
+  stats.value = results
+}
+
+onMounted(() => {
+  statsTimer = window.setInterval(pollStats, 3000)
+})
+onUnmounted(() => {
+  if (statsTimer) window.clearInterval(statsTimer)
+})
+watch(all, () => { if (statsOn.value) pollStats() })
+
+// ==================== 提交为镜像（docker commit） ====================
+const commitOpen = ref(false)
+const commitTarget = ref<Container | null>(null)
+const commitRepo = ref('')
+const commitTag = ref('latest')
+const commitMsg = ref('')
+const commitBusy = ref(false)
+const commitErr = ref('')
+
+function openCommit(c: Container) {
+  closeMenu()
+  commitTarget.value = c
+  // 从镜像名推导默认仓库名（去掉 tag），并保证命名合法
+  const base = c.image.split(':')[0].split('/').pop() || 'image'
+  commitRepo.value = `${base}-${c.name}`.replace(/[^a-zA-Z0-9_.-]+/g, '-').toLowerCase()
+  commitTag.value = 'latest'
+  commitMsg.value = ''
+  commitErr.value = ''
+  commitOpen.value = true
+}
+
+async function doCommit() {
+  if (!commitTarget.value || !commitRepo.value.trim() || commitBusy.value) return
+  commitBusy.value = true; commitErr.value = ''
+  try {
+    await call('docker_commit_container', {
+      id: commitTarget.value.id,
+      repo: commitRepo.value.trim(),
+      tag: commitTag.value.trim() || 'latest',
+      author: null,
+      message: commitMsg.value.trim() || null,
+    })
+    commitOpen.value = false
+    notice.value = `✓ 已提交为镜像 ${commitRepo.value.trim()}:${commitTag.value.trim() || 'latest'}`
+  } catch (e) { commitErr.value = errorText(e) }
+  finally { commitBusy.value = false }
+}
+
 // ==================== 详情弹窗：基本信息 / 进程 / 日志 / 终端 ====================
 const detailOpen = ref(false)
 const detailTab = ref<'info' | 'top' | 'logs' | 'exec'>('info')
@@ -314,6 +397,7 @@ onMounted(load)
         <select v-model="statusFilter" class="select" style="max-width:140px">
           <option value="all">全部状态</option><option value="running">运行中</option><option value="stopped">已停止</option>
         </select>
+        <label class="small row" style="gap:6px; user-select:none"><input v-model="statsOn" type="checkbox" /> 实时监控</label>
         <button v-if="selected.size" class="btn btn-sm" @click="batchAct('start')">批量启动</button>
         <button v-if="selected.size" class="btn btn-sm" @click="batchAct('stop')">批量停止</button>
         <button v-if="selected.size" class="btn btn-sm btn-danger" @click="batchAct('remove')">批量删除 ({{ selected.size }})</button>
@@ -329,7 +413,7 @@ onMounted(load)
     <div v-else class="card" style="margin-top:14px; overflow-x:auto">
       <table class="table">
         <thead><tr>
-          <th style="width:32px"></th><th>状态</th><th>名称</th><th>镜像</th><th>端口</th><th style="width:290px">操作</th>
+          <th style="width:32px"></th><th>状态</th><th>名称</th><th>镜像</th><th>端口</th><th style="width:170px">资源</th><th style="width:290px">操作</th>
         </tr></thead>
         <tbody>
           <tr v-for="c in filtered" :key="c.id">
@@ -342,6 +426,13 @@ onMounted(load)
             </td>
             <td class="small">{{ c.image }}</td>
             <td class="mono small">{{ c.ports || '—' }}</td>
+            <td class="mono small">
+              <template v-if="statsOn && c.state === 'running' && stats[c.id]">
+                <div>CPU {{ stats[c.id].cpu_percent.toFixed(1) }}%</div>
+                <div class="muted">内存 {{ fmtBytes(stats[c.id].mem_used) }} · {{ stats[c.id].mem_percent.toFixed(0) }}%</div>
+              </template>
+              <span v-else class="muted">—</span>
+            </td>
             <td>
               <div class="actions" style="position:relative">
                 <button v-if="c.state === 'running'" class="btn btn-sm" @click="act(c,'stop')">⏹ 停止</button>
@@ -356,6 +447,7 @@ onMounted(load)
                     <button class="menu-item" @click="openCloneRun(c)">⧉ 克隆</button>
                     <button class="menu-item" @click="openEdit(c)">✎ 编辑</button>
                     <button class="menu-item" @click="exportContainer(c)">⇩ 导出</button>
+                    <button class="menu-item" @click="openCommit(c)">📦 提交为镜像</button>
                     <button class="menu-item menu-danger" @click="closeMenu(); killTarget=c">⏻ 强制关闭</button>
                     <button class="menu-item menu-danger" @click="closeMenu(); removeTarget=[c]">🗑 删除</button>
                   </div>
@@ -542,6 +634,35 @@ onMounted(load)
       confirm-text="确认删除" danger
       @confirm="doRemove" @cancel="removeTarget=[]"
     />
+    <!-- 提交为镜像弹窗 -->
+    <div v-if="commitOpen" class="overlay" @click.self="commitOpen=false">
+      <div class="modal" style="width:min(480px,92vw)">
+        <h3>📦 提交容器为镜像</h3>
+        <div class="small muted" style="margin-top:-6px; margin-bottom:14px">
+          把「{{ commitTarget?.name }}」当前文件系统保存为镜像（docker commit），运行中的容器也可以提交
+        </div>
+        <div class="field">
+          <label>仓库名</label>
+          <input v-model="commitRepo" class="input mono" placeholder="my-image" @keyup.enter="doCommit" />
+        </div>
+        <div class="field">
+          <label>标签</label>
+          <input v-model="commitTag" class="input mono" placeholder="latest" @keyup.enter="doCommit" />
+        </div>
+        <div class="field">
+          <label>备注（可选）</label>
+          <input v-model="commitMsg" class="input" placeholder="提交说明" @keyup.enter="doCommit" />
+        </div>
+        <div v-if="commitErr" class="error-panel" style="margin-top:12px">{{ commitErr }}</div>
+        <div class="modal-actions">
+          <button class="btn" @click="commitOpen=false">取消</button>
+          <button class="btn btn-primary" :disabled="commitBusy || !commitRepo.trim()" @click="doCommit">
+            <span v-if="commitBusy" class="spinner" /> 提交
+          </button>
+        </div>
+      </div>
+    </div>
+
   </div>
 </template>
 
