@@ -35,8 +35,27 @@ jobs:
       - name: Type check & build frontend
         run: npm run build
 
+      # 自动升级版本号：
+      #   - v* 标签构建：版本号 = 标签名（如 v0.3.0 -> 0.3.0）
+      #   - 其他构建（push/PR）：版本号 = 主版本.次版本.<run 编号>，每次构建严格递增
+      # 通过 tauri --config 注入覆盖，不回写源文件，避免触发构建循环
+      - name: Compute build version
+        shell: pwsh
+        run: |
+          $base = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $parts = $base.Split('.')
+          if ("$env:GITHUB_REF" -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
+            $version = $Matches[1]
+          } else {
+            $version = "$($parts[0]).$($parts[1]).$($env:GITHUB_RUN_NUMBER)"
+          }
+          @{ version = $version } | ConvertTo-Json -Compress |
+            Set-Content -Path build.version.json -Encoding utf8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Build version: $version"
+
       - name: Build Tauri app (MSI bundle)
-        run: npx tauri build
+        run: npx tauri build --config build.version.json
 
       - name: Collect artifacts
         shell: pwsh
@@ -70,5 +89,6 @@ jobs:
           prerelease: true
           body: |
             每次推送到 main 自动构建并更新本 Release。MSI 为最新开发版。
+            当前构建：版本 **${{ env.VERSION }}**（构建 #${{ github.run_number }}），版本号随每次构建自动递增。
             正式版本请看带 v 前缀标签的 Release（如 v0.2.1）。
           files: dist/wsldock_*.msi

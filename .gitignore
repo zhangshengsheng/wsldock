@@ -31,3 +31,4 @@ legacy-egui-Cargo.toml
 .DS_Store
 Thumbs.db
 desktop.ini
+build.version.json
