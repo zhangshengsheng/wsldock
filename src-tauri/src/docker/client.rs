@@ -31,6 +31,12 @@ pub struct RunSpec {
     pub name: String,
     #[serde(default)]
     pub cmd: Vec<String>,
+    /// 入口点（重建容器时保留原配置）
+    #[serde(default)]
+    pub entrypoint: Vec<String>,
+    /// 运行用户（重建容器时保留原配置）
+    #[serde(default)]
+    pub user: String,
     #[serde(default)]
     pub env: Vec<String>,
     #[serde(default)]
@@ -53,6 +59,10 @@ pub struct RunSpec {
     /// 需要宿主有 NVIDIA GPU 且 WSL 内已装 NVIDIA Container Toolkit。
     #[serde(default)]
     pub gpus: bool,
+    /// 容器标签（重建/克隆时保留原配置，如 compose 项目标签）。
+    /// 为空时使用默认 wsldock.managed 标记。
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 /// 容器端口绑定（实际生效的映射，来自 NetworkSettings.Ports）
@@ -93,6 +103,7 @@ pub struct ContainerDetail {
     pub created: i64,
     pub command: Vec<String>,
     pub entrypoint: Vec<String>,
+    pub user: String,
     pub env: Vec<String>,
     pub tty: bool,
     pub restart_policy: String,
@@ -372,6 +383,13 @@ impl DockerClient {
         if !spec.cmd.is_empty() {
             body.insert("Cmd".into(), serde_json::json!(spec.cmd));
         }
+        if !spec.entrypoint.is_empty() {
+            body.insert("Entrypoint".into(), serde_json::json!(spec.entrypoint));
+        }
+        let user = spec.user.trim();
+        if !user.is_empty() {
+            body.insert("User".into(), serde_json::json!(user));
+        }
         if !spec.env.is_empty() {
             body.insert("Env".into(), serde_json::json!(spec.env));
         }
@@ -384,7 +402,15 @@ impl DockerClient {
         if spec.tty {
             body.insert("Tty".into(), serde_json::json!(true));
         }
-        body.insert("Labels".into(), serde_json::json!({ "wsldock.managed": "1" }));
+        // 保留原容器标签（重建/克隆），否则打上 wsldock.managed 标记
+        let labels: serde_json::Map<String, serde_json::Value> = if spec.labels.is_empty() {
+            let mut m = serde_json::Map::new();
+            m.insert("wsldock.managed".to_string(), serde_json::json!("1"));
+            m
+        } else {
+            spec.labels.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect()
+        };
+        body.insert("Labels".into(), serde_json::Value::Object(labels));
         body.insert("HostConfig".into(), serde_json::Value::Object(host_config));
 
         let create_path = if spec.name.trim().is_empty() {
@@ -1116,6 +1142,8 @@ impl DockerClient {
             image: d.image.clone(),
             name: new_name.trim().to_string(),
             cmd: if d.command.is_empty() { vec![] } else { d.command.clone() },
+            entrypoint: d.entrypoint.clone(),
+            user: d.user.clone(),
             env: d.env.clone(),
             binds: d.binds.clone(),
             ports: d.port_spec.clone(),
@@ -1126,8 +1154,140 @@ impl DockerClient {
             privileged: d.privileged,
             tty: d.tty,
             gpus: d.gpu,
+            labels: d.labels.clone(),
         };
         self.create_container(&spec, start)
+    }
+
+    /// 重建容器（镜像更新用，参考 Arcane）：停止并移除旧容器，按原配置（含
+    /// entrypoint/user/端口/挂载/重启策略/GPU）创建同名新容器，恢复原运行状态。
+    /// 返回 (新 ID, 容器名)。
+    pub fn recreate_container(&self, id: &str) -> Result<(String, String), String> {
+        let d = self.inspect_container(id)?;
+        let was_running = d.state == "running";
+        let spec = RunSpec {
+            image: d.image.clone(),
+            name: d.name.clone(),
+            cmd: d.command.clone(),
+            entrypoint: d.entrypoint.clone(),
+            user: d.user.clone(),
+            env: d.env.clone(),
+            binds: d.binds.clone(),
+            ports: d.port_spec.clone(),
+            restart_policy: if d.restart_policy == "no" { String::new() } else { d.restart_policy.clone() },
+            working_dir: d.working_dir.clone(),
+            network: if d.network_mode == "default" { String::new() } else { d.network_mode.clone() },
+            auto_remove: d.auto_remove,
+            privileged: d.privileged,
+            tty: d.tty,
+            gpus: d.gpu,
+            labels: d.labels.clone(),
+        };
+        if was_running {
+            let _ = self.stop_container(id);
+        }
+        // auto_remove 容器停止后会被引擎自动删除；普通容器普通删除，失败再强删
+        if self.remove_container(id, false).is_err() {
+            let _ = self.remove_container(id, true);
+        }
+        self.create_container(&spec, was_running)
+    }
+
+    /// 检测镜像是否有新版本（参考 Arcane 的更新检测）：对比 registry 上该 tag 的
+    /// 最新 manifest digest 与本地 RepoDigests。支持 Docker Hub 与 ghcr.io，
+    /// 其余 registry 返回不支持。注意：检测在 Windows 宿主侧发起网络请求，
+    /// 默认走系统代理环境变量；被墙时可配置系统代理后重试。
+    pub fn check_image_update(&self, image: &str) -> Result<serde_json::Value, String> {
+        let image = image.trim().trim_start_matches('!').trim();
+        if image.is_empty() {
+            return Err("镜像名为空".to_string());
+        }
+        // 去掉 @digest 部分，拆 tag
+        let base = image.split('@').next().unwrap_or(image);
+        let (repo, tag) = split_image_ref(base);
+        let tag = if tag.is_empty() { "latest".to_string() } else { tag };
+
+        // 拆 registry：首段含 '.' 或 ':' 视为显式 registry 地址
+        let (host, path) = match repo.split_once('/') {
+            Some((first, rest)) if first.contains('.') || first.contains(':') => (first.to_string(), rest.to_string()),
+            _ => (String::new(), repo.clone()),
+        };
+
+        let remote_digest = if host.is_empty() {
+            // Docker Hub（hub.docker.com API v2，匿名免鉴权）
+            let hub_repo = if path.contains('/') { path.clone() } else { format!("library/{}", path) };
+            let url = format!("https://hub.docker.com/v2/repositories/{}/tags/{}", hub_repo, urlencode(&tag));
+            let cli = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = cli.get(&url).send().map_err(|e| format!("连接 Docker Hub 失败（可能被墙）：{}", e))?;
+            if !resp.status().is_success() {
+                return Err(format!("Docker Hub 返回 {}（检查仓库/标签是否存在）", resp.status()));
+            }
+            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+            v.get("digest")
+                .and_then(|x| x.as_str())
+                .map(String::from)
+                .ok_or_else(|| "Docker Hub 未返回 digest".to_string())?
+        } else if host == "ghcr.io" {
+            // ghcr.io：Registry API v2 + 匿名 token
+            let cli = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let tok_url = format!("https://ghcr.io/token?scope=repository:{}:pull", path);
+            let tok: serde_json::Value = cli.get(&tok_url).send().map_err(|e| e.to_string())?
+                .json().map_err(|e| e.to_string())?;
+            let token = tok.get("token").and_then(|x| x.as_str()).ok_or("ghcr.io 未返回 token")?;
+            let resp = cli
+                .get(format!("https://ghcr.io/v2/{}/manifests/{}", path, urlencode(&tag)))
+                .header("Authorization", format!("Bearer {}", token))
+                .header("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+                .send()
+                .map_err(|e| format!("连接 ghcr.io 失败：{}", e))?;
+            if !resp.status().is_success() {
+                return Err(format!("ghcr.io 返回 {}", resp.status()));
+            }
+            resp.headers()
+                .get("Docker-Content-Digest")
+                .and_then(|x| x.to_str().ok())
+                .map(String::from)
+                .ok_or_else(|| "ghcr.io 未返回 digest".to_string())?
+        } else {
+            return Err(format!("暂不支持检测 registry「{}」的更新（支持 Docker Hub 与 ghcr.io）", host));
+        };
+
+        // 本地 RepoDigests：/images/{repo:tag}/json（与 inspect_image 一致用原始名，引擎接受路径中的 / 与 :）
+        let client = self.http()?;
+        let resp = client
+            .get(self.url(&format!("/images/{}/json", base)))
+            .send()
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("读取本地镜像信息失败: {}", resp.status()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let local_digests: Vec<String> = v
+            .get("RepoDigests")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if local_digests.is_empty() {
+            return Err("本地镜像没有 registry digest（本地构建/导入的镜像无法检测更新）".to_string());
+        }
+        let remote_short = remote_digest.trim_start_matches("sha256:").chars().take(12).collect::<String>();
+        let has_update = !local_digests
+            .iter()
+            .any(|d| d.split('@').nth(1).map(|dg| dg == remote_digest).unwrap_or(false));
+        Ok(serde_json::json!({
+            "image": image,
+            "tag": tag,
+            "remote_digest": remote_digest,
+            "remote_digest_short": remote_short,
+            "local_digests": local_digests,
+            "has_update": has_update,
+        }))
     }
 
     /// 镜像详情（GET /images/{name}/json）。
@@ -1356,6 +1516,7 @@ fn parse_container_detail(v: &serde_json::Value) -> ContainerDetail {
         created: parse_docker_time(v.get("Created")),
         command: str_vec(&cfg, "Cmd"),
         entrypoint: str_vec(&cfg, "Entrypoint"),
+        user: str_val(&cfg, "User"),
         env: str_vec(&cfg, "Env"),
         tty: bool_val(&cfg, "Tty"),
         restart_policy: host

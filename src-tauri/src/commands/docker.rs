@@ -170,6 +170,26 @@ pub async fn docker_export_logs(id: String, tail: u32, path: String, state: Stat
     }
 }
 
+/// 重建容器：停止并移除旧容器，按原配置创建同名新容器（镜像更新/修复容器用）。
+#[tauri::command]
+pub async fn docker_recreate_container(id: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.recreate_container(&id)).await {
+        Ok((id, name)) => ok(serde_json::json!({ "id": id, "name": name })),
+        Err(e) => err(ApiError::new("RECREATE_FAILED", "重建容器失败").with_detail(e).retryable(false)),
+    }
+}
+
+/// 检测镜像在 registry 上是否有新版本（digest 对比，支持 Docker Hub / ghcr.io）。
+#[tauri::command]
+pub async fn docker_check_update(image: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.check_image_update(&image)).await {
+        Ok(v) => ok(v),
+        Err(e) => err(ApiError::new("CHECK_UPDATE_FAILED", "检测更新失败").with_detail(e).retryable(true)),
+    }
+}
+
 #[tauri::command]
 pub async fn docker_exec_container(
     id: String,

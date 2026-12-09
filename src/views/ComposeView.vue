@@ -4,6 +4,7 @@ import { call, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import { parseDockerRun } from '@/services/dockerRunParser'
 import type { Container } from '@/types'
 
 const store = useAppStore()
@@ -115,6 +116,41 @@ async function loadServices() {
   finally { servicesLoading.value = false }
 }
 
+// ==================== docker run → compose 转换（借鉴 Dockge） ====================
+const runCmd = ref('')
+const runYaml = ref('')
+const runWarnings = ref<string[]>([])
+const runErr = ref('')
+
+function convertRunCmd() {
+  runErr.value = ''
+  runYaml.value = ''
+  runWarnings.value = []
+  try {
+    const r = parseDockerRun(runCmd.value)
+    runYaml.value = r.yaml
+    runWarnings.value = r.warnings
+  } catch (e) {
+    runErr.value = (e as Error).message
+  }
+}
+
+function useRunYamlAsNewFile() {
+  if (!runYaml.value) return
+  if (!composeFile.value.trim()) {
+    editorErr.value = '请先在上方输入要保存的 compose 文件路径'
+    return
+  }
+  editorContent.value = runYaml.value
+  editing.value = true
+  store.toast('已填入编辑器，保存后即可 compose up')
+}
+
+async function copyRunYaml() {
+  await navigator.clipboard.writeText(runYaml.value)
+  store.toast('已复制到剪贴板')
+}
+
 onMounted(async () => {
   await load()
   await checkCompose()
@@ -128,6 +164,29 @@ onMounted(async () => {
 
     <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }}</div>
     <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
+
+    <!-- docker run → compose 转换（借鉴 Dockge） -->
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">从 docker run 命令生成</div>
+      <div class="row" style="flex-wrap:wrap">
+        <input v-model="runCmd" class="input mono" style="flex:1; min-width:280px"
+               placeholder="粘贴 docker run 命令，如 docker run -d -p 8080:80 --name web nginx" @keyup.enter="convertRunCmd" />
+        <button class="btn btn-sm btn-primary" @click="convertRunCmd" :disabled="!runCmd.trim()">转换</button>
+      </div>
+      <div v-if="runErr" class="error-panel" style="margin-top:10px">{{ runErr }}</div>
+      <template v-if="runYaml">
+        <div v-if="runWarnings.length" class="small" style="margin-top:10px">
+          <div v-for="(w, i) in runWarnings" :key="i" class="badge badge-warn" style="margin:2px 4px 2px 0">⚠ {{ w }}</div>
+        </div>
+        <textarea :value="runYaml" readonly class="input mono" spellcheck="false"
+                  style="margin-top:10px; width:100%; min-height:180px; font-size:12.5px; line-height:1.5" />
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-sm btn-primary" @click="useRunYamlAsNewFile"><AppIcon name="edit" :size="13" /> 填入编辑器</button>
+          <button class="btn btn-sm" @click="copyRunYaml"><AppIcon name="copy" :size="13" /> 复制</button>
+          <span class="small muted">填入编辑器后记得在上方设置保存路径再保存</span>
+        </div>
+      </template>
+    </div>
 
     <!-- compose 文件操作卡片 -->
     <div class="card" style="margin-top:14px">

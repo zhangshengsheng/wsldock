@@ -237,6 +237,58 @@ async function doRemove() {
   finally { removeTarget.value = null }
 }
 
+// ==================== 镜像更新检测（借鉴 Arcane：digest 对比 + 一键更新重建容器） ====================
+import type { Container } from '@/types'
+interface UpdateState { status: 'checking' | 'done' | 'error'; hasUpdate?: boolean; msg?: string }
+const updateState = ref<Record<string, UpdateState>>({})
+const updating = ref<Record<string, boolean>>({})
+const checkingAll = ref(false)
+
+async function checkUpdate(i: ImageInfo) {
+  updateState.value[i.id] = { status: 'checking' }
+  try {
+    const r = await call<{ has_update: boolean }>('docker_check_update', { image: i.name })
+    updateState.value[i.id] = { status: 'done', hasUpdate: r.has_update, msg: r.has_update ? '有新版本' : '已是最新' }
+    if (r.has_update) store.toast(`${i.name} 有新版本可用`)
+  } catch (e) {
+    updateState.value[i.id] = { status: 'error', msg: errorText(e) }
+  }
+}
+
+async function checkAllUpdates() {
+  checkingAll.value = true
+  const updated: string[] = []
+  for (const i of images.value) {
+    await checkUpdate(i)
+    if (updateState.value[i.id]?.hasUpdate) updated.push(i.name)
+  }
+  checkingAll.value = false
+  if (updated.length) {
+    store.toast(`检查完成：${updated.length} 个镜像有新版本（${updated.slice(0, 3).join('、')}${updated.length > 3 ? ' 等' : ''}）`, 'info')
+  } else {
+    store.toast('检查完成：所有镜像均为最新')
+  }
+}
+
+async function updateImage(i: ImageInfo) {
+  updating.value[i.id] = true
+  try {
+    await call<string[]>('docker_pull_image', { image: i.name })
+    // 重建使用该镜像的容器，让新版本生效
+    const cs = await call<Container[]>('docker_list_containers', { all: true })
+    const targets = cs.filter(c => c.image === i.name)
+    let rebuilt = 0
+    for (const c of targets) {
+      try { await call('docker_recreate_container', { id: c.id }); rebuilt++ }
+      catch (e) { store.toast(`重建容器「${c.name}」失败：${errorText(e)}`, 'err') }
+    }
+    await load()
+    updateState.value[i.id] = { status: 'done', hasUpdate: false, msg: '已更新' }
+    store.toast(`镜像已拉取最新版${targets.length ? `；已重建容器 ${rebuilt}/${targets.length} 个` : '（无使用中的容器）'}`)
+  } catch (e) { store.toast(errorText(e), 'err') }
+  finally { updating.value[i.id] = false }
+}
+
 // 引擎上线后自动补拉，避免用户看到错误面板后还得手动重试
 watch(() => store.apiOnline, (online) => { if (online && !images.value.length) load() })
 onMounted(async () => {
@@ -257,6 +309,9 @@ onMounted(async () => {
       <div class="spacer" />
       <button class="btn btn-sm" @click="importImage" :disabled="importing"><AppIcon name="export" :size="13" /> 导入镜像</button>
       <button class="btn btn-sm" @click="openBuild" :disabled="busy"><AppIcon name="box" :size="13" /> 构建镜像</button>
+      <button class="btn btn-sm" @click="checkAllUpdates" :disabled="checkingAll || loading || !images.length">
+        <span v-if="checkingAll" class="spinner" /> <AppIcon v-else name="refresh" :size="13" /> 检查更新
+      </button>
       <button class="btn btn-sm" @click="load" :disabled="loading"><AppIcon name="refresh" :size="13" /> 刷新</button>
     </div>
 
@@ -295,7 +350,15 @@ onMounted(async () => {
         <thead><tr><th>Repository:Tag</th><th>Image ID</th><th>大小</th><th>创建时间</th><th>容器</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="i in filtered" :key="i.id">
-            <td><strong>{{ i.name }}</strong></td>
+            <td>
+              <strong>{{ i.name }}</strong>
+              <div v-if="updateState[i.id]" style="margin-top:3px">
+                <span v-if="updateState[i.id].status === 'checking'" class="badge small badge-info">检测中…</span>
+                <span v-else-if="updateState[i.id].hasUpdate" class="badge small badge-warn">有新版本</span>
+                <span v-else-if="updateState[i.id].status === 'done'" class="badge small badge-ok">已是最新</span>
+                <span v-else-if="updateState[i.id].status === 'error'" class="badge small badge-err" :title="updateState[i.id].msg">检测失败</span>
+              </div>
+            </td>
             <td class="mono small">{{ i.id }}</td>
             <td class="small">{{ i.size_text }}</td>
             <td class="small muted">{{ new Date(i.created*1000).toLocaleDateString() }}</td>
@@ -303,6 +366,12 @@ onMounted(async () => {
             <td>
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
+                <button v-if="updateState[i.id]?.hasUpdate" class="btn btn-sm btn-primary" @click="updateImage(i)" :disabled="updating[i.id]">
+                  <span v-if="updating[i.id]" class="spinner" /> <AppIcon v-else name="download" :size="12" /> 更新
+                </button>
+                <button v-else class="btn btn-sm" @click="checkUpdate(i)" :disabled="updateState[i.id]?.status === 'checking'">
+                  <AppIcon name="search" :size="12" /> 检查
+                </button>
                 <button class="btn btn-sm" @click="showDetail(i)"><AppIcon name="file" :size="12" /> 详情</button>
                 <button class="btn btn-sm" @click="openPush(i)"><AppIcon name="export" :size="12" /> 推送</button>
                 <button class="btn btn-sm" @click="exportImage(i)" :disabled="busy"><AppIcon name="export" :size="12" /> 导出</button>
