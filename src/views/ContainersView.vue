@@ -19,6 +19,49 @@ const logLoading = ref(false)
 const removeTarget = ref<Container[]>([])
 const notice = ref('')
 
+// 容器内部连接（exec）
+const execOpen = ref(false)
+const execTarget = ref<Container | null>(null)
+const execCmd = ref('')
+const execUser = ref('')
+const execOut = ref('')
+const execHistory = ref<Array<{ cmd: string; out: string; ok: boolean }>>([])
+const execBusy = ref(false)
+const execErr = ref('')
+
+function showExec(c: Container) {
+  execTarget.value = c; execOpen.value = true
+  execErr.value = ''
+  if (!execCmd.value) execCmd.value = 'uname -a && cat /etc/os-release | head -2'
+}
+function closeExec() { execOpen.value = false }
+
+async function runExec() {
+  if (!execTarget.value || !execCmd.value.trim() || execBusy.value) return
+  execBusy.value = true; execErr.value = ''
+  const cmdline = execCmd.value.trim()
+  try {
+    // 统一走 shell：sh -c '<cmd>'，alpine/debian 等都自带 sh
+    const out = await call<string>('docker_exec_container', {
+      id: execTarget.value.id,
+      cmd: ['sh', '-c', cmdline],
+      workdir: null,
+      user: execUser.value.trim() || null,
+    })
+    execHistory.value.push({ cmd: cmdline, out, ok: true })
+    execOut.value = execHistory.value.map(h => `$ ${h.cmd}\n${h.out || '(无输出)'}`).join('\n\n')
+  } catch (e) {
+    const msg = errorText(e)
+    execErr.value = msg
+    execHistory.value.push({ cmd: cmdline, out: msg, ok: false })
+    execOut.value = execHistory.value.map(h => `$ ${h.cmd}\n${h.out || '(无输出)'}`).join('\n\n')
+  } finally { execBusy.value = false }
+}
+
+function clearExec() { execHistory.value = []; execOut.value = ''; execErr.value = '' }
+
+function copyExec() { navigator.clipboard.writeText(execOut.value) }
+
 const filtered = computed(() => {
   const q = query.value.toLowerCase()
   return all.value.filter(c => {
@@ -147,6 +190,7 @@ onMounted(load)
                 <button v-if="c.state === 'running'" class="btn btn-sm" @click="act(c,'stop')">⏹ 停止</button>
                 <button v-else class="btn btn-sm" @click="act(c,'start')">▶ 启动</button>
                 <button class="btn btn-sm" @click="act(c,'restart')">↻ 重启</button>
+                <button v-if="c.state === 'running'" class="btn btn-sm" @click="showExec(c)">⌨ 终端</button>
                 <button class="btn btn-sm" @click="showLogs(c)">📄 日志</button>
                 <button class="btn btn-sm btn-danger" @click="removeTarget=[c]">🗑</button>
               </div>
@@ -166,6 +210,38 @@ onMounted(load)
         </div>
         <div v-if="logLoading" class="row" style="margin:16px 0"><span class="spinner"/> 加载日志...</div>
         <div v-else class="log-viewer" style="margin-top:14px; max-height:60vh">{{ logs }}</div>
+      </div>
+    </div>
+
+    <!-- 终端弹窗（exec 非交互式） -->
+    <div v-if="execOpen" class="overlay" @click.self="closeExec">
+      <div class="modal" style="width:min(760px,92vw)">
+        <div class="row"><h3>⌨ {{ execTarget?.name }} · 容器终端</h3><div class="spacer"/>
+          <button class="btn btn-sm" @click="clearExec">清空</button>
+          <button class="btn btn-sm" @click="copyExec" :disabled="!execOut">复制</button>
+          <button class="btn btn-sm" @click="closeExec">关闭</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">
+          非交互式 exec：每次在容器内执行一条命令并返回输出。镜像里必须有 <code>sh</code>（alpine/debian/ubuntu 均有）。
+        </div>
+
+        <div class="row" style="margin-top:12px; flex-wrap:wrap">
+          <input
+            v-model="execCmd"
+            class="input mono"
+            style="flex:1; min-width:260px"
+            placeholder="输入命令，如 ls -la / 或 df -h"
+            @keydown.enter="runExec"
+          />
+          <input v-model="execUser" class="input" style="width:120px" placeholder="用户（可选）" />
+          <button class="btn btn-primary" @click="runExec" :disabled="execBusy || !execCmd.trim()">
+            <span v-if="execBusy" class="spinner" /> 执行
+          </button>
+        </div>
+
+        <div v-if="execErr" class="error-panel" style="margin-top:10px">{{ execErr }}</div>
+        <pre v-if="execOut" class="log-viewer" style="margin-top:12px; max-height:46vh; white-space:pre-wrap">{{ execOut }}</pre>
+        <div v-else class="empty" style="padding:26px"><div class="small muted">输入命令后按回车或点「执行」</div></div>
       </div>
     </div>
 

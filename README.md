@@ -17,9 +17,12 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 - 列表、搜索、状态过滤、多选批量操作
 - 启动 / 停止 / 重启 / 暂停 / 删除（确认对话框）
 - 日志查看（行数控制、时间戳、复制）
+- **容器终端**：非交互式 exec，在容器内执行命令并返回输出（支持指定用户），适合快速查看容器内部状态
 
 ### 镜像 Images / Compose / 网络 / 卷
 - 镜像列表、拉取（进度）、删除
+- **运行容器**：从镜像一键 `docker run`，支持容器名、端口映射、环境变量、目录挂载（含只读）、
+  启动命令、工作目录、重启策略、网络、退出后自动删除、特权模式、分配 TTY
 - Compose 项目按 `com.docker.compose.project` 标签自动分组
 - 网络与卷概览（CRUD 规划于 V0.3）
 
@@ -50,20 +53,51 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 2. **拉取前缀（应用级）**：拉取时自动把镜像名改写为带代理前缀的地址，例如 `nginx:latest` → `docker.m.daocloud.io/library/nginx:latest`。带 registry 的镜像（如 `ghcr.io/...`）不会被改写。
    - 设置页提供实时预览与 `alpine` 拉取测试。
 
-## 构建
+## 构建与打包
 
 ```bash
-# 前端
 npm install
-npm run build
+npm run build                 # 前端类型检查 + 打包资源
 
-# Tauri 应用（仅 exe，不打包安装器）
-npx tauri build --no-bundle
+npx tauri build --no-bundle   # 仅 exe
 # 产物：src-tauri/target/release/wsldock.exe
 
-# 完整安装包（需联网下载 WiX）
-npx tauri build
+npx tauri build               # exe + MSI 安装包
+# 产物：src-tauri/target/release/bundle/msi/wsldock_0.2.0_x64_zh-CN.msi
 ```
+
+`tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`。
+
+### GitHub 自动构建
+
+`.github/workflows/build.yml` 已配置 CI：
+
+- **push 到 main / PR**：Windows runner 自动执行前端类型检查 + Tauri 构建，产物（MSI + exe）上传到 Actions Artifacts
+- **打 `v*` 标签**（如 `v0.3.0`）：额外自动创建 GitHub Release 并附带 MSI 安装包
+
+本地打标签发布：
+
+```bash
+git tag v0.3.0 && git push origin v0.3.0   # 推送后 CI 自动出 Release
+```
+
+### 离线 / 受限网络下的打包
+
+Tauri 首次打包会从 GitHub 下载 WiX（MSI）与 NSIS（exe 安装器）工具集。若 GitHub 不可达，
+可预先下载并解压到 `%LOCALAPPDATA%\tauri\` 下，打包时即可跳过下载：
+
+| 工具 | 期望路径 | 下载源 |
+| --- | --- | --- |
+| WiX 3.14.1 | `%LOCALAPPDATA%\tauri\WixTools-3.14.1\`（`candle.exe` 直接在该目录下） | `wixtoolset/wix3` 的 `wix314-binaries.zip` |
+| NSIS 3.13 | `%LOCALAPPDATA%\tauri\NSIS-3.13\`（`makensis.exe` 直接在该目录下） | SourceForge `nsis-3.13.zip` |
+
+两个注意点：
+
+- **NSIS 还需要 `nsis_tauri_utils.zip` 里的插件 DLL**，该文件常被 Windows Defender 判为病毒而拦截
+  （未签名误报），受限网络下建议只打 MSI。
+- 打包时若出现 `Failed to add bundler type to the binary: __TAURI_BUNDLE_TYPE variable not found`
+  警告，仅影响 updater 插件，本项目未使用，可忽略。
+
 
 ## 工作原理
 
@@ -86,7 +120,7 @@ npx tauri build
 - V0.1 现有功能稳定化 ✅
 - V0.2 迁移与数据安全 ✅
 - V0.3 管理能力补齐（容器详情、实时日志 follow、网络/卷 CRUD、Compose up/down）— 部分规划
-- V0.4 开发者体验（Exec 终端、镜像构建、资源监控、托盘）— 规划
+- V0.4 开发者体验（镜像构建、资源监控、托盘）— 规划（Exec 终端已提前在 V0.2 实现 ✅）
 - V1.0 桌面替代目标（多连接、安全 Bridge、备份恢复、完整诊断）— 规划
 
 > 标注"规划"的能力尚未实现，界面中以说明文字呈现，不作为可用功能展示。

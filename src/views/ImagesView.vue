@@ -3,9 +3,13 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { call, callRetry, errorText, AppError } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import RunContainerDialog from '@/components/RunContainerDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
+import { useRouter } from 'vue-router'
 import type { ImageInfo } from '@/types'
 
 const store = useAppStore()
+const router = useRouter()
 const images = ref<ImageInfo[]>([])
 const query = ref('')
 const loading = ref(false)
@@ -15,6 +19,8 @@ const pulling = ref(false)
 const pullLog = ref<string[]>([])
 const previewName = ref('')
 const removeTarget = ref<ImageInfo | null>(null)
+const runTarget = ref<ImageInfo | null>(null)
+const notice = ref('')
 
 const filtered = computed(() => {
   const q = query.value.toLowerCase()
@@ -52,6 +58,11 @@ async function preview() {
   } catch { previewName.value = pullName.value }
 }
 
+function onRunDone(name: string) {
+  notice.value = `容器「${name}」已创建`
+  setTimeout(() => { notice.value = '' }, 6000)
+}
+
 async function doRemove() {
   if (!removeTarget.value) return
   try {
@@ -72,6 +83,11 @@ onMounted(load)
       <div><div class="page-title">镜像</div><div class="page-sub">拉取与管理本地镜像</div></div>
       <div class="spacer" />
       <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button>
+    </div>
+
+    <div v-if="notice" class="badge badge-ok" style="margin-top:10px">
+      ✓ {{ notice }}
+      <a class="link" @click="router.push({ name: 'containers' })">查看容器 →</a>
     </div>
 
     <div v-if="store.prefixTemplate && store.prefixTemplate !== '{image}'" class="badge badge-info" style="margin-top:10px">
@@ -114,11 +130,23 @@ onMounted(load)
             <td class="small">{{ i.size_text }}</td>
             <td class="small muted">{{ new Date(i.created*1000).toLocaleDateString() }}</td>
             <td>{{ i.containers }}</td>
-            <td><button class="btn btn-sm btn-danger" @click="removeTarget=i">🗑 删除</button></td>
+            <td>
+              <div class="row" style="gap:6px">
+                <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
+                <button class="btn btn-sm btn-danger" @click="removeTarget=i"><AppIcon name="trash" :size="12" /> 删除</button>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    <RunContainerDialog
+      :open="!!runTarget"
+      :image="runTarget?.name || ''"
+      @close="runTarget = null"
+      @done="onRunDone"
+    />
 
     <ConfirmDialog
       :open="!!removeTarget"

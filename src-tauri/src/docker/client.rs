@@ -14,6 +14,43 @@ struct VolumesResp {
     Volumes: Vec<Volume>,
 }
 
+/// 端口映射：宿主端口 -> 容器端口（容器端口可带 /udp）
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PortMap {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub container: String,
+}
+
+/// 创建容器的参数（对应 docker run 的常用选项）
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RunSpec {
+    pub image: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cmd: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub binds: Vec<String>,
+    #[serde(default)]
+    pub ports: Vec<PortMap>,
+    #[serde(default)]
+    pub restart_policy: String,
+    #[serde(default)]
+    pub working_dir: String,
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub auto_remove: bool,
+    #[serde(default)]
+    pub privileged: bool,
+    #[serde(default)]
+    pub tty: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct DockerClient {
     base: String,
@@ -130,11 +167,20 @@ impl DockerClient {
         if !resp.status().is_success() {
             return Err(format!("引擎返回 {}", resp.status()));
         }
-        // /networks 返回的是对象 map，转成 Vec
-        let map: std::collections::HashMap<String, Network> = resp
-            .json()
-            .map_err(|e| e.to_string())?;
-        Ok(map.into_values().collect())
+        // 不同 API 版本返回格式不同：新版本是数组，旧版本是 {id: Network} 对象
+        let raw: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let list: Vec<Network> = match raw {
+            serde_json::Value::Array(items) => items
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            serde_json::Value::Object(map) => map
+                .into_values()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            _ => return Err("引擎返回的网络列表格式无法识别".to_string()),
+        };
+        Ok(list)
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>, String> {
@@ -180,6 +226,136 @@ impl DockerClient {
         self.container_action(id, "unpause")
     }
 
+    /// 创建容器（可选立即启动）。返回 (容器 ID, 容器名)。
+    pub fn create_container(&self, spec: &RunSpec, start: bool) -> Result<(String, String), String> {
+        // 创建 + 启动可能涉及镜像解压，给足 2 分钟
+        let client = self.http_with_timeout(Duration::from_secs(120))?;
+
+        // ExposedPorts 与 HostConfig.PortBindings 必须成对出现
+        let mut exposed = serde_json::Map::new();
+        let mut bindings = serde_json::Map::new();
+        for p in &spec.ports {
+            let container = normalize_port(&p.container);
+            if container.is_empty() {
+                continue;
+            }
+            exposed.insert(container.clone(), serde_json::json!({}));
+            let host = p.host.trim();
+            if !host.is_empty() {
+                bindings.insert(
+                    container,
+                    serde_json::json!([{ "HostIp": "", "HostPort": host }]),
+                );
+            }
+        }
+
+        let mut host_config = serde_json::Map::new();
+        if !spec.binds.is_empty() {
+            host_config.insert("Binds".into(), serde_json::json!(spec.binds));
+        }
+        if !bindings.is_empty() {
+            host_config.insert("PortBindings".into(), serde_json::Value::Object(bindings));
+        }
+        let policy = if spec.restart_policy.trim().is_empty() {
+            "no"
+        } else {
+            spec.restart_policy.trim()
+        };
+        host_config.insert("RestartPolicy".into(), serde_json::json!({ "Name": policy }));
+        if spec.auto_remove {
+            host_config.insert("AutoRemove".into(), serde_json::json!(true));
+        }
+        if spec.privileged {
+            host_config.insert("Privileged".into(), serde_json::json!(true));
+        }
+        let net = spec.network.trim();
+        if !net.is_empty() && net != "default" {
+            host_config.insert("NetworkMode".into(), serde_json::json!(net));
+        }
+
+        let mut body = serde_json::Map::new();
+        body.insert("Image".into(), serde_json::json!(spec.image.trim()));
+        if !spec.cmd.is_empty() {
+            body.insert("Cmd".into(), serde_json::json!(spec.cmd));
+        }
+        if !spec.env.is_empty() {
+            body.insert("Env".into(), serde_json::json!(spec.env));
+        }
+        if !spec.working_dir.trim().is_empty() {
+            body.insert("WorkingDir".into(), serde_json::json!(spec.working_dir.trim()));
+        }
+        if !exposed.is_empty() {
+            body.insert("ExposedPorts".into(), serde_json::Value::Object(exposed));
+        }
+        if spec.tty {
+            body.insert("Tty".into(), serde_json::json!(true));
+        }
+        body.insert("Labels".into(), serde_json::json!({ "wsldock.managed": "1" }));
+        body.insert("HostConfig".into(), serde_json::Value::Object(host_config));
+
+        let create_path = if spec.name.trim().is_empty() {
+            "/containers/create".to_string()
+        } else {
+            format!("/containers/create?name={}", urlencode(spec.name.trim()))
+        };
+        let req = client
+            .post(self.url(&create_path))
+            .json(&serde_json::Value::Object(body));
+        let resp = req.send().map_err(|e| format!("{}", e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().unwrap_or_default();
+            let reason = extract_engine_error(&text);
+            return Err(if status.as_u16() == 409 {
+                format!("容器名已被占用：{}", reason)
+            } else if status.as_u16() == 404 {
+                format!("镜像不存在，请先拉取：{}", reason)
+            } else {
+                reason
+            });
+        }
+
+        let parsed: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        let id = parsed
+            .get("Id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if id.is_empty() {
+            return Err("创建容器失败：引擎未返回容器 ID".to_string());
+        }
+
+        if start {
+            self.start_container(&id)?;
+        }
+
+        let name = if spec.name.trim().is_empty() {
+            self.container_name(&id)
+                .unwrap_or_else(|_| id.chars().take(12).collect())
+        } else {
+            spec.name.trim().to_string()
+        };
+        Ok((id, name))
+    }
+
+    /// 读取容器名（inspect 的 Name 带前导斜杠）
+    fn container_name(&self, id: &str) -> Result<String, String> {
+        let client = self.http()?;
+        let resp = client
+            .get(self.url(&format!("/containers/{}/json", id)))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("引擎返回 {}", resp.status()));
+        }
+        let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+        Ok(v.get("Name")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_string())
+    }
+
     pub fn remove_container(&self, id: &str, force: bool) -> Result<(), String> {
         let client = self.http()?;
         let q = if force { "?force=1" } else { "" };
@@ -192,6 +368,80 @@ impl DockerClient {
         } else {
             Err(format!("删除失败: {}", resp.text().unwrap_or_default()))
         }
+    }
+
+    /// 在容器内执行一条命令（exec，非交互式），命令结束后返回全部输出。
+    /// `cmd` 为 argv 形式，如 ["sh", "-c", "ls -la"]。
+    pub fn exec_in_container(
+        &self,
+        id: &str,
+        cmd: Vec<String>,
+        workdir: Option<&str>,
+        user: Option<&str>,
+    ) -> Result<String, String> {
+        // exec 可能是长命令，给 120s
+        let client = self.http_with_timeout(Duration::from_secs(120))?;
+
+        let mut body = serde_json::json!({
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "AttachStdin": false,
+            "Tty": false,
+            "Cmd": cmd,
+        });
+        if let Some(wd) = workdir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            body["WorkingDir"] = serde_json::Value::String(wd.to_string());
+        }
+        if let Some(u) = user.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            body["User"] = serde_json::Value::String(u.to_string());
+        }
+
+        // 1) 创建 exec 实例
+        let resp = client
+            .post(self.url(&format!("/containers/{}/exec", urlencode(id))))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("创建 exec 失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        let exec_id = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("Id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .ok_or_else(|| "引擎未返回 exec Id".to_string())?;
+
+        // 2) 启动并读取全部输出（Tty=false 时为多路复用流，需清理帧头）
+        let resp = client
+            .post(self.url(&format!("/exec/{}/start", urlencode(&exec_id))))
+            .json(&serde_json::json!({ "Detach": false, "Tty": false }))
+            .send()
+            .map_err(|e| format!("启动 exec 失败: {}", e))?;
+        let status = resp.status();
+        let bytes = resp.bytes().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&String::from_utf8_lossy(&bytes)));
+        }
+        let output = clean_docker_log(&bytes);
+
+        // 3) 尽力获取退出码，非 0 时附在输出末尾
+        let mut result = output;
+        if let Ok(inspect) = client
+            .get(self.url(&format!("/exec/{}/json", urlencode(&exec_id))))
+            .send()
+        {
+            if let Ok(v) = inspect.json::<serde_json::Value>() {
+                let code = v.get("ExitCode").and_then(|x| x.as_i64()).unwrap_or(0);
+                if code != 0 {
+                    if !result.is_empty() {
+                        result.push('\n');
+                    }
+                    result.push_str(&format!("[退出码 {}]", code));
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// 获取容器日志（纯文本，非流式）。
@@ -293,6 +543,33 @@ fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+/// 容器端口补全协议后缀：80 -> 80/tcp，53/udp 保持原样
+fn normalize_port(p: &str) -> String {
+    let p = p.trim();
+    if p.is_empty() {
+        return String::new();
+    }
+    if p.contains('/') {
+        p.to_string()
+    } else {
+        format!("{}/tcp", p)
+    }
+}
+
+/// 从引擎错误响应里取出可读信息：{"message": "..."}
+fn extract_engine_error(text: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        if let Some(m) = v.get("message").and_then(|x| x.as_str()) {
+            return m.to_string();
+        }
+    }
+    if text.trim().is_empty() {
+        "引擎未返回错误信息".to_string()
+    } else {
+        text.trim().to_string()
+    }
 }
 
 /// 清理 Docker 日志流的多路复用帧头（8 字节二进制头）。

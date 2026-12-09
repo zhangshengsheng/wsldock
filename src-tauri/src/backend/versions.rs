@@ -346,3 +346,20 @@ echo 'DONE'
 pub fn update_wsl() -> CmdOutcome {
     wsl::update_wsl()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_live_check() {
+        // 环境探针：仅打印结果，不强制断言（CI 机器上可能没有 WSL）
+        let d = check_docker("Ubuntu");
+        println!("DOCKER installed={} latest={:?} err={:?}", d.installed, d.latest, d.check_error);
+        let w = check_wsl("Ubuntu");
+        println!("WSL installed={} latest={:?} err={:?}", w.installed, w.latest, w.check_error);
+        if w.installed.is_empty() {
+            println!("（本机未检测到 WSL，跳过断言）");
+        }
+    }
+}

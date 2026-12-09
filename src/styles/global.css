@@ -182,6 +182,8 @@ code { font-size: .92em; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .mono { font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", monospace; }
+.link { color: var(--accent); cursor: pointer; font-weight: 600; }
+.link:hover { text-decoration: underline; }
 
 /* ---------- 徽章 ---------- */
 .badge {
@@ -269,7 +271,6 @@ code { font-size: .92em; }
   border-radius: 10px;
   display: grid;
   place-items: center;
-  font-size: 17px;
   color: #fff;
   background: linear-gradient(145deg, var(--accent-2), var(--accent) 55%, #7b5cff);
   box-shadow: 0 6px 16px -6px rgba(59,110,245,.7);
@@ -279,6 +280,9 @@ code { font-size: .92em; }
 .brand-sub { font-size: 9px; color: var(--muted); letter-spacing: 1.6px; font-weight: 600; }
 
 .nav-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 10px;
   color: var(--muted);
   font-weight: 700;
@@ -286,6 +290,7 @@ code { font-size: .92em; }
   letter-spacing: .09em;
   text-transform: uppercase;
 }
+.nav-group svg { opacity: .75; }
 .nav-item {
   display: flex;
   align-items: center;
@@ -319,7 +324,15 @@ code { font-size: .92em; }
   border-radius: 0 3px 3px 0;
   background: linear-gradient(180deg, var(--accent-2), var(--accent));
 }
-.nav-item .icon { width: 18px; text-align: center; font-size: 14px; opacity: .9; }
+.nav-item .icon {
+  width: 18px;
+  display: grid;
+  place-items: center;
+  opacity: .82;
+  transition: opacity .15s, transform .15s;
+}
+.nav-item:hover .icon { opacity: 1; }
+.nav-item.active .icon { opacity: 1; }
 
 .sidebar-footer { margin-top: auto; border-top: 1px solid var(--border); padding-top: 14px; }
 

@@ -4,14 +4,15 @@ import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { call } from '@/services/tauri'
 import TaskDrawer from '@/components/TaskDrawer.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 
 const navGroups = [
-  { label: '工作区', items: ['dashboard', 'containers', 'compose', 'images', 'networks', 'volumes'] },
-  { label: '系统', items: ['system', 'migration', 'settings'] },
+  { label: '工作区', icon: 'workspace', items: ['dashboard', 'containers', 'compose', 'images', 'networks', 'volumes'] },
+  { label: '系统', icon: 'system', items: ['system', 'migration', 'settings'] },
 ]
 
 const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
@@ -44,7 +45,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
   <div class="layout">
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-mark">◆</span>
+        <span class="brand-mark"><AppIcon name="logo" :size="22" :stroke="1.7" /></span>
         <div>
           <div class="brand-name">wsldock</div>
           <div class="brand-sub">WSL2 DOCKER</div>
@@ -61,9 +62,12 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
 
       <div class="nav-scroll">
         <template v-for="group in navGroups" :key="group.label">
-          <div class="nav-group">{{ group.label }}</div>
+          <div class="nav-group">
+            <AppIcon :name="group.icon" :size="13" :stroke="1.9" />
+            <span>{{ group.label }}</span>
+          </div>
           <a v-for="name in group.items" :key="name" class="nav-item" :class="{ active: isActive(name) }" @click="goto(name)">
-            <span class="icon">{{ metaOf(name).icon }}</span>
+            <span class="icon"><AppIcon :name="(metaOf(name).icon as string) || name" :size="17" /></span>
             <span>{{ metaOf(name).title }}</span>
           </a>
         </template>
@@ -73,7 +77,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
         <div class="row" style="gap:8px">
           <button class="btn" style="flex:1; justify-content:center" @click="store.refreshHealth()" :disabled="store.loading">
             <span v-if="store.loading" class="spinner" />
-            <span v-else>🔄</span> 刷新状态
+            <AppIcon v-else name="refresh" :size="15" /> 刷新状态
           </button>
           <button class="btn" :title="store.dark ? '切换到浅色' : '切换到深色'" @click="store.dark = !store.dark">
             {{ store.dark ? '☀' : '🌙' }}
@@ -86,7 +90,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
     <div class="main">
       <header class="topbar">
         <div class="topbar-title">
-          <span class="topbar-icon">{{ (route.meta.icon as string) || '◆' }}</span>
+          <span class="topbar-icon"><AppIcon :name="(route.meta.icon as string) || 'dashboard'" :size="19" /></span>
           <div>
             <div style="font-weight:650; letter-spacing:-.01em">{{ pageTitle }}</div>
             <div class="small muted">{{ store.distro || '未选择发行版' }} · Docker Engine</div>
@@ -98,7 +102,7 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
           {{ store.engineStatusText }}
         </span>
         <span v-if="store.health?.docker_version" class="small muted mono">{{ store.health.docker_version }}</span>
-        <button class="btn btn-sm" @click="store.refreshHealth()">🔄 刷新</button>
+        <button class="btn btn-sm" @click="store.refreshHealth()"><AppIcon name="refresh" :size="14" /> 刷新</button>
       </header>
 
       <main class="content">

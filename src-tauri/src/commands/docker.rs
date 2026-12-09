@@ -146,6 +146,21 @@ pub async fn docker_get_logs(id: String, tail: u32, timestamps: bool, state: Sta
 }
 
 #[tauri::command]
+pub async fn docker_exec_container(
+    id: String,
+    cmd: Vec<String>,
+    workdir: Option<String>,
+    user: Option<String>,
+    state: State<'_, AppState>,
+) -> ApiResponse<String> {
+    let client = state.client();
+    match run_blocking(move || client.exec_in_container(&id, cmd, workdir.as_deref(), user.as_deref())).await {
+        Ok(out) => ok(out),
+        Err(e) => err(ApiError::new("EXEC_FAILED", "容器内执行命令失败").with_detail(e).retryable(false)),
+    }
+}
+
+#[tauri::command]
 pub async fn docker_list_images(state: State<'_, AppState>) -> ApiResponse<Vec<ImageSummary>> {
     let client = state.client();
     match run_blocking(move || client.list_images()).await {
@@ -184,6 +199,23 @@ pub async fn docker_remove_image(id: String, force: bool, state: State<'_, AppSt
     match run_blocking(move || client.remove_image(&id, force)).await {
         Ok(_) => ok(serde_json::json!({ "success": true })),
         Err(e) => err(ApiError::new("REMOVE_IMAGE_FAILED", "删除镜像失败").with_detail(e)),
+    }
+}
+
+/// 用镜像创建并启动容器（等价于 docker run -d + 常用选项）。
+#[tauri::command]
+pub async fn docker_run_container(
+    spec: crate::docker::client::RunSpec,
+    start: bool,
+    state: State<'_, AppState>,
+) -> ApiResponse<serde_json::Value> {
+    if spec.image.trim().is_empty() {
+        return err(ApiError::new("INVALID_IMAGE", "镜像不能为空"));
+    }
+    let client = state.client();
+    match run_blocking(move || client.create_container(&spec, start)).await {
+        Ok((id, name)) => ok(serde_json::json!({ "id": id, "name": name, "started": start })),
+        Err(e) => err(ApiError::new("RUN_CONTAINER_FAILED", "创建容器失败").with_detail(e)),
     }
 }
 
