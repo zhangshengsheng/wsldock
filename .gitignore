@@ -7,11 +7,19 @@ src-tauri/target/
 # 日志
 *.log
 
-# 调试截图
+# 调试截图 / 界面验证截图（一律不入库）
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.bmp
 screenshot*.png
 ver_*.png
 tauri_*.png
 app.log
+# 应用图标属于源码，需保留
+!src-tauri/icons/*.png
 
 # 旧 egui 版备份（历史归档，不纳入仓库）
 legacy-egui-src/
