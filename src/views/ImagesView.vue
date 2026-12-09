@@ -7,7 +7,7 @@ import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useRouter } from 'vue-router'
 import type { ImageInfo, ImageDetail } from '@/types'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
 
 const store = useAppStore()
 const router = useRouter()
@@ -91,6 +91,107 @@ const filtered = computed(() => {
   return images.value.filter(i => !q || i.name.toLowerCase().includes(q) || i.id.includes(q))
 })
 
+// ==================== 导入镜像（docker load） ====================
+const importing = ref(false)
+
+async function importImage() {
+  const path = await openDialog({
+    title: '选择要导入的镜像 tar',
+    multiple: false,
+    filters: [{ name: 'tar 归档', extensions: ['tar', 'tar.gz', 'tgz'] }],
+  })
+  if (!path || Array.isArray(path)) return
+  importing.value = true
+  pullLog.value = [`⬆ 导入 ${path.split(/[\\/]/).pop()}...`]
+  try {
+    const r = await call<{ output: string }>('docker_load_image', { path })
+    pullLog.value = [...pullLog.value, r.output, '✓ 导入完成']
+    await load()
+  } catch (e) {
+    pullLog.value = [...pullLog.value, `✗ ${errorText(e)}`]
+  } finally { importing.value = false }
+}
+
+// ==================== 打标签 / 推送 ====================
+const pushOpen = ref(false)
+const pushSource = ref('')
+const pushRepo = ref('')
+const pushTag = ref('latest')
+const pushUser = ref('')
+const pushPass = ref('')
+const pushBusy = ref(false)
+const pushErr = ref('')
+
+function openPush(i: ImageInfo) {
+  const base = (i.name || '').includes(':') ? i.name.split(':')[0] : i.name
+  pushSource.value = i.name || i.id
+  pushRepo.value = base
+  pushTag.value = 'latest'
+  pushUser.value = ''
+  pushPass.value = ''
+  pushErr.value = ''
+  pushOpen.value = true
+}
+
+async function doPush() {
+  if (!pushRepo.value.trim() || pushBusy.value) return
+  pushBusy.value = true; pushErr.value = ''
+  pullLog.value = [`⬆ 打标签 ${pushRepo.value.trim()}:${pushTag.value.trim() || 'latest'}...`]
+  try {
+    await call('docker_tag_image', { source: pushSource.value, repo: pushRepo.value.trim(), tag: pushTag.value.trim() || 'latest' })
+    pullLog.value = [...pullLog.value, '✓ 标签完成，开始推送...']
+    await call('docker_push_image', {
+      repo: pushRepo.value.trim(),
+      tag: pushTag.value.trim() || 'latest',
+      username: pushUser.value.trim() || null,
+      password: pushPass.value.trim() || null,
+    })
+    pullLog.value = [...pullLog.value, '✓ 推送完成']
+    pushOpen.value = false
+    await load()
+  } catch (e) {
+    pullLog.value = [...pullLog.value, `✗ ${errorText(e)}`]
+    pushErr.value = errorText(e)
+  } finally { pushBusy.value = false }
+}
+
+// ==================== 构建镜像（docker build） ====================
+const buildOpen = ref(false)
+const buildDir = ref('')
+const buildDockerfile = ref('Dockerfile')
+const buildRepo = ref('')
+const buildTag = ref('latest')
+const buildBusy = ref(false)
+const buildErr = ref('')
+
+async function openBuild() {
+  const dir = await openDialog({ title: '选择构建上下文目录（含 Dockerfile）', directory: true, multiple: false })
+  if (!dir || Array.isArray(dir)) return
+  buildDir.value = dir
+  buildErr.value = ''
+  buildOpen.value = true
+}
+
+async function doBuild() {
+  if (!buildDir.value || !buildRepo.value.trim() || buildBusy.value) return
+  buildBusy.value = true; buildErr.value = ''
+  pullLog.value = [`🔨 构建 ${buildRepo.value.trim()}:${buildTag.value.trim() || 'latest'}（上下文 ${buildDir.value}）...`]
+  try {
+    await call('docker_build_image', {
+      contextDir: buildDir.value,
+      dockerfile: buildDockerfile.value.trim() || 'Dockerfile',
+      repo: buildRepo.value.trim(),
+      tag: buildTag.value.trim() || 'latest',
+    })
+    pullLog.value = [...pullLog.value, '✓ 构建完成']
+    buildOpen.value = false
+    await load()
+  } catch (e) {
+    pullLog.value = [...pullLog.value, `✗ ${errorText(e)}`]
+    buildErr.value = errorText(e)
+  } finally { buildBusy.value = false }
+}
+
 async function load() {
   loading.value = true; error.value = ''
   try { images.value = await callRetry<ImageInfo[]>('docker_list_images') }
@@ -146,6 +247,8 @@ onMounted(load)
     <div class="row">
       <div><div class="page-title">镜像</div><div class="page-sub">拉取与管理本地镜像</div></div>
       <div class="spacer" />
+      <button class="btn btn-sm" @click="importImage" :disabled="importing">⬆ 导入镜像</button>
+      <button class="btn btn-sm" @click="openBuild" :disabled="busy">🔨 构建镜像</button>
       <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button>
     </div>
 
@@ -198,6 +301,7 @@ onMounted(load)
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
                 <button class="btn btn-sm" @click="showDetail(i)">📋 详情</button>
+                <button class="btn btn-sm" @click="openPush(i)">⬆ 推送</button>
                 <button class="btn btn-sm" @click="exportImage(i)" :disabled="busy"><AppIcon name="export" :size="12" /> 导出</button>
                 <button class="btn btn-sm btn-danger" @click="removeTarget=i"><AppIcon name="trash" :size="12" /> 删除</button>
               </div>
@@ -261,6 +365,66 @@ onMounted(load)
             「运行」按钮可图形化配置端口 / 环境变量 / 挂载 / 重启策略 / 特权模式 / 显卡等，并实时预览等价命令
           </div>
         </template>
+      </div>
+    </div>
+
+    <!-- 推送镜像弹窗 -->
+    <div v-if="pushOpen" class="overlay" @click.self="pushOpen=false">
+      <div class="modal" style="width:min(480px,92vw)">
+        <h3>⬆ 打标签并推送镜像</h3>
+        <div class="small muted" style="margin-top:-6px; margin-bottom:14px">先给「{{ pushSource }}」打新标签，再推送到目标 registry</div>
+        <div class="field">
+          <label>目标仓库（含 registry 前缀）</label>
+          <input v-model="pushRepo" class="input mono" placeholder="registry.example.com/my/image" />
+        </div>
+        <div class="field">
+          <label>标签</label>
+          <input v-model="pushTag" class="input mono" placeholder="latest" />
+        </div>
+        <div class="row" style="gap:12px">
+          <div class="field" style="flex:1">
+            <label>用户名（可选）</label>
+            <input v-model="pushUser" class="input" autocomplete="off" />
+          </div>
+          <div class="field" style="flex:1">
+            <label>密码 / Token（可选）</label>
+            <input v-model="pushPass" class="input" type="password" autocomplete="new-password" />
+          </div>
+        </div>
+        <div v-if="pushErr" class="error-panel" style="margin-top:12px">{{ pushErr }}</div>
+        <div class="modal-actions">
+          <button class="btn" @click="pushOpen=false">取消</button>
+          <button class="btn btn-primary" :disabled="pushBusy || !pushRepo.trim()" @click="doPush">
+            <span v-if="pushBusy" class="spinner" /> 打标签并推送
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 构建镜像弹窗 -->
+    <div v-if="buildOpen" class="overlay" @click.self="buildOpen=false">
+      <div class="modal" style="width:min(500px,92vw)">
+        <h3>🔨 构建镜像</h3>
+        <div class="small muted" style="margin-top:-6px; margin-bottom:14px">构建上下文目录：<code class="mono">{{ buildDir }}</code></div>
+        <div class="field">
+          <label>Dockerfile 名（相对上下文目录）</label>
+          <input v-model="buildDockerfile" class="input mono" placeholder="Dockerfile" />
+        </div>
+        <div class="field">
+          <label>镜像仓库</label>
+          <input v-model="buildRepo" class="input mono" placeholder="my-app 或 registry.example.com/my/app" />
+        </div>
+        <div class="field">
+          <label>标签</label>
+          <input v-model="buildTag" class="input mono" placeholder="latest" @keyup.enter="doBuild" />
+        </div>
+        <div v-if="buildErr" class="error-panel" style="margin-top:12px">{{ buildErr }}</div>
+        <div class="modal-actions">
+          <button class="btn" @click="buildOpen=false">取消</button>
+          <button class="btn btn-primary" :disabled="buildBusy || !buildRepo.trim()" @click="doBuild">
+            <span v-if="buildBusy" class="spinner" /> 开始构建
+          </button>
+        </div>
       </div>
     </div>
 

@@ -807,6 +807,222 @@ impl DockerClient {
 
     // ==================== 容器详情 / 进程 / kill / 导出 / 克隆 ====================
 
+    // ==================== 重命名 / 网络 / 卷 CRUD / 导入 / tag / push / build ====================
+
+    /// 重命名容器（docker rename）。
+    pub fn rename_container(&self, id: &str, new_name: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .post(self.url(&format!(
+                "/containers/{}/rename?name={}",
+                urlencode(id),
+                urlencode(new_name.trim())
+            )))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() || resp.status().as_u16() == 204 {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 创建网络。
+    pub fn create_network(&self, name: &str, driver: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .post(self.url("/networks/create"))
+            .json(&serde_json::json!({
+                "Name": name.trim(),
+                "Driver": if driver.trim().is_empty() { "bridge" } else { driver.trim() },
+            }))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 删除网络。
+    pub fn remove_network(&self, id: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .delete(self.url(&format!("/networks/{}", urlencode(id))))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() || resp.status().as_u16() == 404 {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 创建数据卷。
+    pub fn create_volume(&self, name: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .post(self.url("/volumes/create"))
+            .json(&serde_json::json!({ "Name": name.trim() }))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 删除数据卷。
+    pub fn remove_volume(&self, name: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .delete(self.url(&format!("/volumes/{}", urlencode(name))))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() || resp.status().as_u16() == 404 {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 导入镜像 tar（docker load）。返回逐行进度文本。
+    pub fn load_image(&self, path: &str) -> Result<Vec<String>, String> {
+        let client = self.http_with_timeout(Duration::from_secs(900))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("读取 {} 失败: {}", path, e))?;
+        let resp = client
+            .post(self.url("/images/load?quiet=0"))
+            .header("Content-Type", "application/x-tar")
+            .body(bytes)
+            .send()
+            .map_err(|e| format!("上传失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(s) = v.get("stream").and_then(|x| x.as_str()) {
+                    lines.push(s.trim().to_string());
+                }
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        Ok(lines)
+    }
+
+    /// 给已有镜像打新标签（docker tag）。
+    pub fn tag_image(&self, source: &str, repo: &str, tag: &str) -> Result<(), String> {
+        let client = self.http()?;
+        let resp = client
+            .post(self.url(&format!(
+                "/images/{}/tag?repo={}&tag={}",
+                urlencode(source),
+                urlencode(repo.trim()),
+                urlencode(tag.trim())
+            )))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(extract_engine_error(&resp.text().unwrap_or_default()))
+        }
+    }
+
+    /// 推送镜像（docker push）。username/password 可为空（匿名/已登录 registry）。
+    /// 逐行回调进度。
+    pub fn push_image<F>(
+        &self,
+        repo: &str,
+        tag: &str,
+        username: Option<&str>,
+        password: Option<&str>,
+        mut on_line: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str),
+    {
+        let client = self.http_with_timeout(Duration::from_secs(3600))?;
+        let name = repo.trim();
+        let resp = client
+            .post(self.url(&format!(
+                "/images/{}/push?tag={}",
+                urlencode(name),
+                urlencode(tag.trim())
+            )))
+            .header("X-Registry-Auth", registry_auth_header(username, password))
+            .send()
+            .map_err(|e| format!("推送失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        parse_stream_lines(&text, &mut on_line)
+    }
+
+    /// 构建镜像（docker build）。`context_dir` 为 Windows 目录，会打包为 tar 上下文上传。
+    /// 逐行回调进度。
+    pub fn build_image<F>(
+        &self,
+        context_dir: &str,
+        dockerfile: &str,
+        repo: &str,
+        tag: &str,
+        mut on_line: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str),
+    {
+        let client = self.http_with_timeout(Duration::from_secs(3600))?;
+        let tar_bytes = tar_directory(context_dir).map_err(|e| format!("打包构建上下文失败: {}", e))?;
+        let df_name = if dockerfile.trim().is_empty() { "Dockerfile" } else { dockerfile.trim() };
+        let path = format!(
+            "/build?dockerfile={}&t={}&rm=1&forcerm=1",
+            urlencode(df_name),
+            urlencode(&format!("{}:{}", repo.trim(), tag.trim()))
+        );
+        let resp = client
+            .post(self.url(&path))
+            .header("Content-Type", "application/x-tar")
+            .body(tar_bytes)
+            .send()
+            .map_err(|e| format!("构建请求失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        // 构建输出里若有 error 字段则整体失败
+        let mut build_err = String::new();
+        {
+            let mut collect = |line: &str| {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+                        if build_err.is_empty() {
+                            build_err = e.to_string();
+                        }
+                    }
+                }
+                on_line(line);
+            };
+            parse_stream_lines(&text, &mut collect)?;
+        }
+        if !build_err.is_empty() {
+            return Err(build_err);
+        }
+        Ok(())
+    }
+
     /// 容器详情（GET /containers/{id}/json 的结构化整理）。
     pub fn inspect_container(&self, id: &str) -> Result<ContainerDetail, String> {
         let client = self.http()?;
@@ -1239,4 +1455,140 @@ fn clean_docker_log(bytes: &[u8]) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 构造 X-Registry-Auth 头（base64(JSON)）。无凭据时返回空串（header 值为空即未认证）。
+fn registry_auth_header(username: Option<&str>, password: Option<&str>) -> String {
+    let u = username.unwrap_or("").trim();
+    let p = password.unwrap_or("").trim();
+    if u.is_empty() && p.is_empty() {
+        return String::new();
+    }
+    let json = serde_json::json!({ "username": u, "password": p });
+    base64_encode(json.to_string().as_bytes())
+}
+
+/// 简易 base64（标准字母表，带 padding）
+pub fn base64_encode(data: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TBL[(n >> 18) as usize & 63] as char);
+        out.push(TBL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TBL[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TBL[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// 解析 Docker NDJSON 流响应（pull/push/build 通用），逐行回调并汇总错误。
+fn parse_stream_lines<F: FnMut(&str)>(text: &str, on_line: &mut F) -> Result<(), String> {
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+                return Err(e.to_string());
+            }
+            if let Some(s) = v.get("stream").and_then(|x| x.as_str()) {
+                let s = s.trim_end();
+                if !s.is_empty() {
+                    on_line(s);
+                }
+                continue;
+            }
+        }
+        on_line(line.trim());
+    }
+    Ok(())
+}
+
+/// 把一个 Windows 目录打包为 ustar 格式的 tar 字节流（构建上下文）。
+/// 支持子目录递归；跳过 .git。返回完整 tar（含结尾两个全零块）。
+pub fn tar_directory(dir: &str) -> Result<Vec<u8>, String> {
+    let root = std::path::Path::new(dir);
+    if !root.is_dir() {
+        return Err(format!("{} 不是目录", dir));
+    }
+    let mut out = Vec::with_capacity(64 * 1024);
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new(); // (绝对路径, tar 内相对路径)
+    fn walk(dir: &std::path::Path, rel: &str, files: &mut Vec<(std::path::PathBuf, String)>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name == ".git" {
+                    continue;
+                }
+                let child_rel = if rel.is_empty() { name.clone() } else { format!("{}/{}", rel, name) };
+                let p = e.path();
+                if p.is_dir() {
+                    files.push((p.clone(), child_rel.clone()));
+                    walk(&p, &child_rel, files);
+                } else if p.is_file() {
+                    files.push((p, child_rel));
+                }
+            }
+        }
+    }
+    walk(root, "", &mut files);
+
+    for (path, rel) in &files {
+        let is_dir = path.is_dir();
+        let content = if is_dir { Vec::new() } else { std::fs::read(path).map_err(|e| format!("读取 {} 失败: {}", path.display(), e))? };
+        let name = if rel.len() >= 100 {
+            // ustar 前缀拆分
+            let (prefix, tail) = rel.split_at(rel.len() - 100.min(rel.len()));
+            // 简化：名称超长直接跳过
+            if prefix.is_empty() || prefix.len() > 155 {
+                continue;
+            }
+            format!("{}/{}", prefix.trim_end_matches('/'), tail)
+        } else {
+            rel.clone()
+        };
+        write_tar_entry(&mut out, &name, &content, is_dir);
+    }
+    // 结尾两个全零块
+    out.extend_from_slice(&[0u8; 1024]);
+    Ok(out)
+}
+
+/// 写入一个 ustar tar 条目（头 + 数据 + 补齐）。
+fn write_tar_entry(out: &mut Vec<u8>, name: &str, content: &[u8], is_dir: bool) {
+    let mut head = [0u8; 512];
+    let nb = name.as_bytes();
+    head[..nb.len().min(100)].copy_from_slice(&nb[..nb.len().min(100)]);
+    // mode
+    let mode = if is_dir { b"0000755\x00" } else { b"0000644\x00" };
+    head[100..108].copy_from_slice(mode);
+    head[108..116].copy_from_slice(b"0000000\x00"); // uid
+    head[116..124].copy_from_slice(b"0000000\x00"); // gid
+    let size = content.len();
+    let size_oct = format!("{:011o}\x00", size);
+    head[124..136].copy_from_slice(size_oct.as_bytes());
+    // mtime: 当前时间秒
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mt = format!("{:011o}\x00", now);
+    head[136..148].copy_from_slice(mt.as_bytes());
+    head[156] = if is_dir { b'5' } else { b'0' };
+    head[257..263].copy_from_slice(b"ustar\x00");
+    head[263..265].copy_from_slice(b"00");
+    // 校验和：头前 148 字节 + 8 个空格 + 剩余部分
+    head[148..156].copy_from_slice(b"        ");
+    let sum: u32 = head.iter().map(|b| *b as u32).sum();
+    let chk = format!("{:06o}\x00 ", sum);
+    head[148..156].copy_from_slice(chk.as_bytes());
+
+    out.extend_from_slice(&head);
+    out.extend_from_slice(content);
+    let pad = (512 - content.len() % 512) % 512;
+    out.extend(std::iter::repeat(0u8).take(pad));
 }

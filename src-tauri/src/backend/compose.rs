@@ -1,0 +1,207 @@
+//! Docker Compose 项目管理：经发行版内的 `docker compose` CLI 执行。
+//!
+//! 文件路径/内容由 base64 经 shell 传输，避免引号与特殊字符转义问题。
+
+use super::command::{run_in_distro, CmdOutcome};
+
+/// shell 单引号安全包装
+fn sq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// 检查发行版内 compose 插件是否可用（docker compose version）
+pub fn compose_available(distro: &str) -> bool {
+    run_in_distro(distro, "docker compose version >/dev/null 2>&1").success
+}
+
+/// compose 文件内容（读）。路径为发行版内路径。
+pub fn read_compose_file(distro: &str, path: &str) -> Result<String, String> {
+    let out = run_in_distro(
+        distro,
+        &format!("if [ -f {} ]; then base64 -w0 {}; else echo __NOT_FOUND__; fi", sq(path), sq(path)),
+    );
+    let text = out.stdout.trim();
+    if text.contains("__NOT_FOUND__") {
+        return Err(format!("文件不存在: {}", path));
+    }
+    if !out.success {
+        return Err(out.combined());
+    }
+    decode_base64(text).ok_or_else(|| "解码文件内容失败".to_string())
+}
+
+/// 保存 compose 文件（写）。内容经 base64 传输。
+pub fn write_compose_file(distro: &str, path: &str, content: &str) -> Result<(), String> {
+    let b64 = encode_base64(content.as_bytes());
+    let dir = match path.rfind('/') {
+        Some(p) => &path[..p],
+        None => ".",
+    };
+    let script = format!(
+        "mkdir -p {} && printf '%s' {} | base64 -d > {} && echo __WROTE__",
+        sq(dir),
+        sq(&b64),
+        sq(path)
+    );
+    let out = run_in_distro(distro, &script);
+    if out.stdout.contains("__WROTE__") {
+        Ok(())
+    } else {
+        Err(out.combined())
+    }
+}
+
+/// compose 项目服务状态（ps）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ComposeService {
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub ports: String,
+}
+
+/// 查询 compose 项目状态。`project` 为空时按 `-f file` 执行。
+pub fn compose_ps(distro: &str, file: &str, project: &str) -> Result<Vec<ComposeService>, String> {
+    let scope = compose_scope(file, project);
+    let script = format!("docker compose {} ps --all --format json 2>/dev/null", scope);
+    let out = run_in_distro(distro, &script);
+    let mut list = Vec::new();
+    for line in out.stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() || !line.starts_with('{') {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            list.push(ComposeService {
+                name: v.get("Name").or_else(|| v.get("Service")).and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                image: v.get("Image").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                state: v.get("State").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                ports: v.get("Publishers").and_then(|x| x.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let target = p.get("Target").and_then(|x| x.as_u64())?;
+                            let published = p.get("PublishedPort").and_then(|x| x.as_u64()).unwrap_or(0);
+                            if published > 0 { Some(format!("{}:{}", published, target)) } else { None }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }).unwrap_or_default(),
+            });
+        }
+    }
+    Ok(list)
+}
+
+/// compose up -d（后台构建并启动）。
+pub fn compose_up<F>(distro: &str, file: &str, project: &str, mut log: F) -> CmdOutcome
+where
+    F: FnMut(&str),
+{
+    let scope = compose_scope(file, project);
+    run_in_distro_streaming_lines(
+        distro,
+        &format!("docker compose {} up -d --build 2>&1", scope),
+        &mut log,
+    )
+}
+
+/// compose down（停止并移除，保留数据卷）。
+pub fn compose_down<F>(distro: &str, file: &str, project: &str, mut log: F) -> CmdOutcome
+where
+    F: FnMut(&str),
+{
+    let scope = compose_scope(file, project);
+    run_in_distro_streaming_lines(
+        distro,
+        &format!("docker compose {} down 2>&1", scope),
+        &mut log,
+    )
+}
+
+/// compose restart。
+pub fn compose_restart<F>(distro: &str, file: &str, project: &str, mut log: F) -> CmdOutcome
+where
+    F: FnMut(&str),
+{
+    let scope = compose_scope(file, project);
+    run_in_distro_streaming_lines(
+        distro,
+        &format!("docker compose {} restart 2>&1", scope),
+        &mut log,
+    )
+}
+
+/// 组合 -f / -p 参数。
+fn compose_scope(file: &str, project: &str) -> String {
+    let mut s = String::new();
+    if !file.trim().is_empty() {
+        s.push_str(&format!("-f {} ", sq(file.trim())));
+    }
+    if !project.trim().is_empty() {
+        s.push_str(&format!("-p {} ", sq(project.trim())));
+    }
+    s
+}
+
+/// 在发行版执行脚本并逐行回调（组合命令输出）。
+fn run_in_distro_streaming_lines<F: FnMut(&str)>(distro: &str, script: &str, log: &mut F) -> CmdOutcome {
+    let out = run_in_distro(distro, script);
+    for line in out.combined().lines() {
+        if !line.trim().is_empty() {
+            log(line);
+        }
+    }
+    out
+}
+
+fn encode_base64(data: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TBL[(n >> 18) as usize & 63] as char);
+        out.push(TBL[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TBL[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TBL[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn decode_base64(s: &str) -> Option<String> {
+    let s: Vec<u8> = s.bytes().filter(|b| !b" \t\r\n".contains(b)).collect();
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for chunk in s.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            if *c == b'=' {
+                break;
+            }
+            n |= val(*c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 && chunk[2] != b'=' {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 && chunk[3] != b'=' {
+            out.push(n as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[allow(unused_imports)]
+use super::command::run_in_distro_streaming;

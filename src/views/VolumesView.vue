@@ -1,30 +1,99 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { callRetry, errorText } from '@/services/tauri'
+import { callRetry, call, errorText } from '@/services/tauri'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+
 const items = ref<any[]>([])
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
+const removeTarget = ref<any | null>(null)
+
+// 创建卷
+const createOpen = ref(false)
+const createName = ref('')
+const createBusy = ref(false)
+const createErr = ref('')
+
 async function load() {
   loading.value = true; error.value = ''
   try { items.value = await callRetry<any[]>('docker_list_volumes') }
   catch (e) { error.value = errorText(e) }
   finally { loading.value = false }
 }
+
+async function doCreate() {
+  if (!createName.value.trim() || createBusy.value) return
+  createBusy.value = true; createErr.value = ''
+  try {
+    await call('docker_create_volume', { name: createName.value.trim() })
+    notice.value = `✓ 已创建数据卷「${createName.value.trim()}」`
+    createOpen.value = false
+    await load()
+  } catch (e) { createErr.value = errorText(e) }
+  finally { createBusy.value = false }
+}
+
+async function doRemove() {
+  if (!removeTarget.value) return
+  try {
+    await call('docker_remove_volume', { name: removeTarget.value.name })
+    notice.value = `✓ 已删除数据卷「${removeTarget.value.name}」`
+    await load()
+  } catch (e) { error.value = errorText(e) }
+  finally { removeTarget.value = null }
+}
+
 onMounted(load)
 </script>
 
 <template>
   <div>
     <div class="row"><div><div class="page-title">数据卷</div><div class="page-sub">Docker Volume 概览</div></div>
-      <div class="spacer"/><button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button></div>
+      <div class="spacer"/>
+      <button class="btn btn-sm btn-primary" @click="createOpen=true">＋ 创建卷</button>
+      <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button></div>
     <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
+    <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
     <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
     <div v-else-if="!items.length" class="empty"><div class="empty-icon">▦</div>暂无数据卷</div>
     <div v-else class="card" style="margin-top:14px; overflow-x:auto">
-      <table class="table"><thead><tr><th>名称</th><th>Driver</th><th>Mountpoint</th></tr></thead>
-        <tbody><tr v-for="v in items" :key="v.name"><td><strong>{{ v.name }}</strong></td><td>{{ v.driver }}</td><td class="mono small">{{ v.mountpoint }}</td></tr></tbody>
+      <table class="table"><thead><tr><th>名称</th><th>Driver</th><th>Mountpoint</th><th style="width:110px">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="v in items" :key="v.name">
+            <td><strong>{{ v.name }}</strong></td>
+            <td>{{ v.driver }}</td>
+            <td class="mono small">{{ v.mountpoint }}</td>
+            <td><button class="btn btn-sm btn-danger" @click="removeTarget=v">🗑 删除</button></td>
+          </tr>
+        </tbody>
       </table>
     </div>
-    <div class="small muted" style="margin-top:12px">创建/删除卷、备份恢复等能力规划于 V0.3 后续版本</div>
+
+    <!-- 创建卷弹窗 -->
+    <div v-if="createOpen" class="overlay" @click.self="createOpen=false">
+      <div class="modal" style="width:min(440px,92vw)">
+        <h3>＋ 创建数据卷</h3>
+        <div class="field" style="margin-top:12px">
+          <label>卷名称</label>
+          <input v-model="createName" class="input mono" placeholder="my-data" @keyup.enter="doCreate" />
+        </div>
+        <div v-if="createErr" class="error-panel" style="margin-top:12px">{{ createErr }}</div>
+        <div class="modal-actions">
+          <button class="btn" @click="createOpen=false">取消</button>
+          <button class="btn btn-primary" :disabled="createBusy || !createName.trim()" @click="doCreate">
+            <span v-if="createBusy" class="spinner" /> 创建
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      :open="removeTarget !== null"
+      title="⚠ 确认删除数据卷"
+      :message="`即将删除数据卷「${removeTarget?.name}」。\n\n卷内全部数据将被永久删除且无法恢复！请确认没有容器仍在使用此卷。`"
+      confirm-text="确认删除" danger
+      @confirm="doRemove" @cancel="removeTarget=null"
+    />
   </div>
 </template>

@@ -120,13 +120,60 @@ export const useAppStore = defineStore('app', () => {
       const task = tasks.value.find(t => t.status === 'running')
       if (task) finishTask(task.id, e.payload.success)
     })
+    await listen<any>('docker:event', (e) => {
+      pushEvent(e.payload)
+    })
+  }
+
+  // ==================== 通知中心（Docker 事件流） ====================
+  const events = ref<DockerEvent[]>([])
+  const unreadEvents = ref(0)
+
+  interface DockerEvent {
+    time: number
+    type: string
+    action: string
+    actor: string
+    attrs: Record<string, string>
+  }
+
+  /** 值得展示的通知事件（过滤拉取/构建等高频噪音） */
+  const NOTIFY_ACTIONS = new Set([
+    'die', 'exited', 'start', 'stop', 'restart', 'kill', 'pause', 'unpause',
+    'create', 'destroy', 'rename', 'update', 'oom',
+  ])
+
+  function pushEvent(raw: any) {
+    const action = String(raw?.Action || raw?.action || '')
+    const type = String(raw?.Type || raw?.type || '')
+    if (!NOTIFY_ACTIONS.has(action)) return
+    const ev: DockerEvent = {
+      time: (raw?.timeNano ? Number(raw.timeNano) / 1e6 : raw?.time ? Number(raw.time) * 1000 : Date.now()),
+      type,
+      action,
+      actor: String(raw?.Actor?.Attributes?.name || raw?.Actor?.ID || '').slice(0, 40),
+      attrs: raw?.Actor?.Attributes || {},
+    }
+    events.value.unshift(ev)
+    if (events.value.length > 100) events.value.pop()
+    unreadEvents.value++
+  }
+
+  function markEventsRead() { unreadEvents.value = 0 }
+  function clearEvents() { events.value = []; unreadEvents.value = 0 }
+
+  /** 启动后端事件流（全局一次） */
+  async function startEvents() {
+    try { await call('docker_events_start') } catch { /* 引擎未在线时后端线程自行退出，健康检查恢复后可再调 */ }
   }
 
   return {
     distro, user, apiOnline, health, engineInfo, distros, dark, loading, lastError, tasks,
     prefixTemplate, engineStatusText, opLog,
+    events, unreadEvents,
     refreshHealth, refreshDistros, init, setDistro, savePrefix,
     appendOpLog, clearOpLog,
-    addTask, appendTaskLog, finishTask, setupEventListeners
+    addTask, appendTaskLog, finishTask, setupEventListeners,
+    markEventsRead, clearEvents, startEvents,
   }
 })

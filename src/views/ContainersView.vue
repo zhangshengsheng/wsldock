@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { listen } from '@tauri-apps/api/event'
 import { call, tryCall, callRetry, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -130,13 +131,28 @@ const logs = ref('')
 const logLoading = ref(false)
 const logTail = ref(300)
 
-// 终端（exec）
-const execCmd = ref('')
-const execUser = ref('')
-const execOut = ref('')
-const execHistory = ref<Array<{ cmd: string; out: string }>>([])
-const execBusy = ref(false)
-const execErr = ref('')
+// 终端（交互式，PTY 双向流）
+const termOut = ref('')
+const termUser = ref('')
+const termShell = ref('/bin/sh')
+const termConnected = ref(false)
+const termInput = ref('')
+const termBusy = ref(false)
+const termSessionId = ref('')
+const termEl = ref<HTMLElement | null>(null)
+
+// 日志（实时跟随）
+const logFollowing = ref(false)
+const logEl = ref<HTMLElement | null>(null)
+
+// 详情页实时图表
+const chartCpu = ref<number[]>([])
+const chartMem = ref<number[]>([])
+const lastStats = ref<StatsSnap | null>(null)
+let chartTimer: number | undefined
+
+let unlistenTerm: (() => void) | null = null
+let unlistenLog: (() => void) | null = null
 
 function fmtTime(ts: number) {
   return ts ? new Date(ts * 1000).toLocaleString() : '—'
@@ -144,18 +160,23 @@ function fmtTime(ts: number) {
 
 async function openDetail(c: Container, tab: 'info' | 'top' | 'logs' | 'exec' = 'info') {
   closeMenu()
+  // 关掉上一个容器的终端/日志会话
+  await closeDetailStreams()
   detailOpen.value = true
   detailTab.value = tab
   detailErr.value = ''
   detailLoading.value = true
   detail.value = null
+  chartCpu.value = []; chartMem.value = []; lastStats.value = null
   try {
     detail.value = await callRetry<ContainerDetail>('docker_inspect_container', { id: c.id })
   } catch (e) { detailErr.value = errorText(e) }
   finally { detailLoading.value = false }
   if (tab === 'top') loadTop()
   if (tab === 'logs') loadLogs()
-  if (tab === 'exec' && !execCmd.value) execCmd.value = 'uname -a && cat /etc/os-release | head -2'
+  if (tab === 'exec') startTerminal()
+  if (tab === 'info' && detail.value?.state === 'running') pollDetailStats()
+  if (!chartTimer) chartTimer = window.setInterval(pollDetailStats, 2000)
 }
 
 async function loadTop() {
@@ -168,6 +189,7 @@ async function loadTop() {
 
 async function loadLogs() {
   if (!detail.value) return
+  if (logFollowing.value) await toggleFollow() // 换行数时先停掉跟随
   logLoading.value = true
   try { logs.value = await call<string>('docker_get_logs', { id: detail.value.id, tail: logTail.value, timestamps: false }) }
   catch (e) { logs.value = `获取失败: ${errorText(e)}` }
@@ -178,29 +200,135 @@ function switchTab(tab: 'info' | 'top' | 'logs' | 'exec') {
   detailTab.value = tab
   if (tab === 'top') loadTop()
   if (tab === 'logs') loadLogs()
-  if (tab === 'exec' && !execCmd.value) execCmd.value = 'uname -a && cat /etc/os-release | head -2'
+  if (tab === 'exec' && !termConnected.value && !termBusy.value) startTerminal()
 }
 
-async function runExec() {
-  if (!detail.value || !execCmd.value.trim() || execBusy.value) return
-  execBusy.value = true; execErr.value = ''
-  const cmdline = execCmd.value.trim()
+// ==================== 交互式终端 ====================
+async function startTerminal() {
+  if (!detail.value) return
+  // 关闭旧会话
+  if (termSessionId.value) await call('docker_terminal_close', { sessionId: termSessionId.value }).catch(() => {})
+  const sid = detail.value.id
+  termSessionId.value = sid
+  termOut.value = ''
+  termBusy.value = true
   try {
-    const out = await call<string>('docker_exec_container', {
-      id: detail.value.id,
-      cmd: ['sh', '-c', cmdline],
+    await call('docker_terminal_open', {
+      sessionId: sid,
+      containerId: sid,
+      shell: termShell.value.trim() || '/bin/sh',
       workdir: null,
-      user: execUser.value.trim() || null,
+      user: termUser.value.trim() || null,
     })
-    execHistory.value.push({ cmd: cmdline, out })
-    execOut.value = execHistory.value.map(h => `$ ${h.cmd}\n${h.out || '(无输出)'}`).join('\n\n')
+    termConnected.value = true
+    termOut.value = '● 已连接交互终端（Ctrl+D 或输入 exit 退出会话）\n'
   } catch (e) {
-    execErr.value = errorText(e)
-    execHistory.value.push({ cmd: cmdline, out: execErr.value })
-    execOut.value = execHistory.value.map(h => `$ ${h.cmd}\n${h.out || '(无输出)'}`).join('\n\n')
-  } finally { execBusy.value = false }
+    termOut.value = `✗ ${errorText(e)}\n`
+    termConnected.value = false
+  } finally { termBusy.value = false }
 }
-function clearExec() { execHistory.value = []; execOut.value = ''; execErr.value = '' }
+
+async function sendTerm(data: string) {
+  if (!termSessionId.value || !termConnected.value) return
+  try {
+    await call('docker_terminal_input', { sessionId: termSessionId.value, data })
+  } catch (e) {
+    termOut.value += `\n✗ ${errorText(e)}\n`
+    termConnected.value = false
+  }
+}
+
+function onTermEnter() {
+  const line = termInput.value
+  termInput.value = ''
+  sendTerm(line + '\n')
+}
+
+async function stopTerminal() {
+  if (termSessionId.value) {
+    await call('docker_terminal_close', { sessionId: termSessionId.value }).catch(() => {})
+    termConnected.value = false
+  }
+}
+
+// ==================== 日志实时跟随 ====================
+async function toggleFollow() {
+  if (!detail.value) return
+  if (logFollowing.value) {
+    await call('docker_logs_follow_stop', { id: detail.value.id }).catch(() => {})
+    logFollowing.value = false
+    return
+  }
+  logs.value = ''
+  try {
+    await call('docker_logs_follow', { id: detail.value.id, tail: logTail.value, timestamps: false })
+    logFollowing.value = true
+  } catch (e) { error.value = errorText(e) }
+}
+
+// ==================== 详情页资源图表 ====================
+async function pollDetailStats() {
+  if (!detailOpen.value || !detail.value || detail.value.state !== 'running') return
+  try {
+    const s = await call<StatsSnap>('docker_container_stats', { id: detail.value.id })
+    lastStats.value = s
+    chartCpu.value.push(s.cpu_percent)
+    chartMem.value.push(s.mem_percent)
+    if (chartCpu.value.length > 60) chartCpu.value.shift()
+    if (chartMem.value.length > 60) chartMem.value.shift()
+  } catch { /* 容器退出等，忽略 */ }
+}
+
+function sparkPath(data: number[], max: number): string {
+  if (data.length < 2) return ''
+  const w = 100, h = 30
+  const step = w / (data.length - 1)
+  return data
+    .map((v, i) => {
+      const y = h - Math.min(Math.max(v / max, 0), 1) * (h - 1) - 0.5
+      return `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+}
+
+async function closeDetailStreams() {
+  if (chartTimer) { window.clearInterval(chartTimer); chartTimer = undefined }
+  if (logFollowing.value && detail.value) {
+    await call('docker_logs_follow_stop', { id: detail.value.id }).catch(() => {})
+    logFollowing.value = false
+  }
+  if (termSessionId.value) {
+    await call('docker_terminal_close', { sessionId: termSessionId.value }).catch(() => {})
+    termConnected.value = false
+    termSessionId.value = ''
+  }
+}
+
+function closeDetail() {
+  detailOpen.value = false
+  closeDetailStreams()
+}
+
+// 事件订阅（终端输出 / 日志流）
+onMounted(async () => {
+  try {
+    unlistenTerm = await listen<{ id: string; data: string }>('term:out', (ev) => {
+      if (!detailOpen.value || !detail.value || ev.payload.id !== detail.value.id) return
+      termOut.value += ev.payload.data
+      nextTick(() => { if (termEl.value) termEl.value.scrollTop = termEl.value.scrollHeight })
+    })
+    unlistenLog = await listen<{ id: string; chunk: string; closed?: boolean }>('log:stream', (ev) => {
+      if (!detailOpen.value || !detail.value || ev.payload.id !== detail.value.id) return
+      if (ev.payload.closed) { logFollowing.value = false; return }
+      logs.value += ev.payload.chunk
+      nextTick(() => { if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight })
+    })
+  } catch (e) { console.warn('[wsldock] 流事件监听不可用', e) }
+})
+onUnmounted(async () => {
+  unlistenTerm?.(); unlistenLog?.()
+  await closeDetailStreams()
+})
 
 function copyDetailLogs() { navigator.clipboard.writeText(logs.value) }
 
@@ -237,10 +365,38 @@ async function act(c: Container, action: string) {
   closeMenu()
   try {
     await call(`docker_${action}_container`, { id: c.id })
-    toast(`容器「${c.name}」已${action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'}`)
+    const text: Record<string, string> = { start: '已启动', stop: '已停止', restart: '已重启', pause: '已暂停', unpause: '已恢复' }
+    toast(`容器「${c.name}」${text[action] || '操作完成'}`)
     await load()
     if (detailOpen.value && detail.value?.id === c.id) await refreshDetail()
   } catch (e) { error.value = errorText(e) }
+}
+
+// ==================== 重命名 ====================
+const renameOpen = ref(false)
+const renameTarget = ref<Container | null>(null)
+const renameName = ref('')
+const renameErr = ref('')
+
+function openRename(c: Container) {
+  closeMenu()
+  renameTarget.value = c
+  renameName.value = c.name
+  renameErr.value = ''
+  renameOpen.value = true
+}
+
+async function doRename() {
+  if (!renameTarget.value || !renameName.value.trim() || renameName.value.trim() === renameTarget.value.name) {
+    renameOpen.value = false
+    return
+  }
+  try {
+    await call('docker_rename_container', { id: renameTarget.value.id, newName: renameName.value.trim() })
+    toast(`已重命名为「${renameName.value.trim()}」`)
+    renameOpen.value = false
+    await load()
+  } catch (e) { renameErr.value = errorText(e) }
 }
 
 async function doKill() {
@@ -444,6 +600,9 @@ onMounted(load)
                   <div v-if="menuFor === c.id" class="menu-pop">
                     <button class="menu-item" @click="openDetail(c)">📋 详情</button>
                     <button class="menu-item" @click="act(c,'restart')">↻ 重启</button>
+                    <button v-if="c.state === 'running'" class="menu-item" @click="act(c,'pause')">⏸ 暂停</button>
+                    <button v-if="c.state === 'paused'" class="menu-item" @click="act(c,'unpause')">▶️ 恢复</button>
+                    <button class="menu-item" @click="openRename(c)">✏ 重命名</button>
                     <button class="menu-item" @click="openCloneRun(c)">⧉ 克隆</button>
                     <button class="menu-item" @click="openEdit(c)">✎ 编辑</button>
                     <button class="menu-item" @click="exportContainer(c)">⇩ 导出</button>
@@ -471,7 +630,7 @@ onMounted(load)
             <button v-else class="btn btn-sm" @click="act({ id: detail.id, name: detail.name, image:'', state:'stopped', status:'', ports:'', created:0, compose_project:null } as Container,'start')">▶ 启动</button>
             <button class="btn btn-sm" @click="refreshDetail">🔄 刷新</button>
           </template>
-          <button class="btn btn-sm" @click="detailOpen=false">关闭</button>
+          <button class="btn btn-sm" @click="closeDetail()">关闭</button>
         </div>
 
         <!-- Tab 栏 -->
@@ -487,6 +646,29 @@ onMounted(load)
 
         <!-- 基本信息 -->
         <div v-else-if="detail && detailTab==='info'" class="detail-body">
+          <!-- 实时资源曲线 -->
+          <div v-if="detail.state === 'running'" class="chart-row">
+            <div class="chart-box">
+              <div class="chart-head">
+                <span>CPU 使用率</span>
+                <strong class="mono">{{ lastStats ? lastStats.cpu_percent.toFixed(1) + '%' : '…' }}</strong>
+              </div>
+              <svg viewBox="0 0 100 30" preserveAspectRatio="none" class="spark">
+                <polyline :points="sparkPath(chartCpu, 100)" fill="none" stroke="var(--primary, #2563eb)" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+              </svg>
+            </div>
+            <div class="chart-box">
+              <div class="chart-head">
+                <span>内存占比</span>
+                <strong class="mono">{{ lastStats ? `${fmtBytes(lastStats.mem_used)} / ${fmtBytes(lastStats.mem_limit)}` : '…' }}</strong>
+              </div>
+              <svg viewBox="0 0 100 30" preserveAspectRatio="none" class="spark">
+                <polyline :points="sparkPath(chartMem, 100)" fill="none" stroke="#10b981" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+              </svg>
+            </div>
+          </div>
+          <div v-else class="small muted" style="margin-top:12px">容器未运行，无实时监控数据</div>
+
           <div class="info-grid">
             <div class="info-item"><span class="info-label">容器 ID</span><span class="mono">{{ detail.id.slice(0, 25) }}</span></div>
             <div class="info-item"><span class="info-label">状态</span><span>{{ detail.status || detail.state }}</span></div>
@@ -577,35 +759,51 @@ onMounted(load)
               <option :value="1000">最近 1000 行</option>
               <option :value="100000">全部</option>
             </select>
-            <button class="btn btn-sm" @click="loadLogs">🔄 刷新</button>
+            <button :class="['btn', 'btn-sm', logFollowing ? 'btn-primary' : '']" @click="toggleFollow">
+              {{ logFollowing ? '⏹ 停止跟随' : '▶ 实时跟随' }}
+            </button>
+            <span v-if="logFollowing" class="badge badge-ok small">● 实时</span>
+            <button class="btn btn-sm" @click="loadLogs" :disabled="logFollowing">🔄 刷新</button>
             <button class="btn btn-sm" @click="copyDetailLogs" :disabled="!logs">复制</button>
           </div>
           <div v-if="logLoading" class="row" style="margin:16px 0"><span class="spinner"/> 加载日志...</div>
-          <pre v-else class="log-viewer" style="max-height:52vh">{{ logs || '(暂无日志)' }}</pre>
+          <pre v-else ref="logEl" class="log-viewer" style="max-height:52vh">{{ logs || '(暂无日志)' }}</pre>
         </div>
 
-        <!-- 终端 -->
+        <!-- 终端（交互式 PTY） -->
         <div v-else-if="detailTab==='exec'" class="detail-body">
-          <div class="small muted" style="margin-bottom:10px">
-            非交互式 exec：每次在容器内执行一条命令并返回输出。镜像里必须有 <code>sh</code>（alpine/debian/ubuntu 均有）。
-          </div>
-          <div class="row" style="flex-wrap:wrap">
-            <input
-              v-model="execCmd"
-              class="input mono"
-              style="flex:1; min-width:260px"
-              placeholder="输入命令，如 ls -la / 或 df -h"
-              @keydown.enter="runExec"
-            />
-            <input v-model="execUser" class="input" style="width:120px" placeholder="用户（可选）" />
-            <button class="btn btn-primary" @click="runExec" :disabled="execBusy || !execCmd.trim()">
-              <span v-if="execBusy" class="spinner" /> 执行
-            </button>
-            <button class="btn btn-sm" @click="clearExec">清空</button>
-          </div>
-          <div v-if="execErr" class="error-panel" style="margin-top:10px">{{ execErr }}</div>
-          <pre v-if="execOut" class="log-viewer" style="margin-top:12px; max-height:44vh; white-space:pre-wrap">{{ execOut }}</pre>
-          <div v-else class="empty" style="padding:26px"><div class="small muted">输入命令后按回车或点「执行」</div></div>
+          <div v-if="detail && detail.state !== 'running'" class="empty" style="padding:30px"><div class="small muted">容器未运行，无法打开终端</div></div>
+          <template v-else>
+            <div class="row" style="margin-bottom:10px; flex-wrap:wrap">
+              <input v-model="termShell" class="input mono" style="width:150px" placeholder="shell（/bin/sh）" :disabled="termConnected" />
+              <input v-model="termUser" class="input" style="width:130px" placeholder="用户（可选）" :disabled="termConnected" />
+              <button v-if="!termConnected" class="btn btn-primary" @click="startTerminal" :disabled="termBusy">
+                <span v-if="termBusy" class="spinner" /> 连接终端
+              </button>
+              <template v-else>
+                <span class="badge badge-ok small">● 已连接</span>
+                <button class="btn btn-sm" @click="stopTerminal">断开</button>
+                <button class="btn btn-sm" @click="startTerminal" :disabled="termBusy">重连</button>
+              </template>
+            </div>
+            <pre
+              ref="termEl"
+              class="log-viewer term-view"
+              style="max-height:46vh; white-space:pre-wrap; word-break:break-all"
+            >{{ termOut || '连接后将显示容器内 shell 的交互输出…' }}</pre>
+            <div class="row" style="margin-top:10px">
+              <input
+                v-model="termInput"
+                class="input mono"
+                style="flex:1; min-width:260px"
+                placeholder="输入命令，回车发送"
+                :disabled="!termConnected"
+                @keydown.enter="onTermEnter"
+              />
+              <button class="btn btn-sm" @click="sendTerm('\u0003')" :disabled="!termConnected" title="发送 Ctrl+C">⏹ Ctrl+C</button>
+              <button class="btn btn-primary" @click="onTermEnter" :disabled="!termConnected || !termInput">发送</button>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -659,6 +857,22 @@ onMounted(load)
           <button class="btn btn-primary" :disabled="commitBusy || !commitRepo.trim()" @click="doCommit">
             <span v-if="commitBusy" class="spinner" /> 提交
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 重命名弹窗 -->
+    <div v-if="renameOpen" class="overlay" @click.self="renameOpen=false">
+      <div class="modal" style="width:min(440px,92vw)">
+        <h3>✏ 重命名容器</h3>
+        <div class="field" style="margin-top:12px">
+          <label>新名称</label>
+          <input v-model="renameName" class="input mono" @keyup.enter="doRename" />
+        </div>
+        <div v-if="renameErr" class="error-panel" style="margin-top:12px">{{ renameErr }}</div>
+        <div class="modal-actions">
+          <button class="btn" @click="renameOpen=false">取消</button>
+          <button class="btn btn-primary" :disabled="!renameName.trim()" @click="doRename">重命名</button>
         </div>
       </div>
     </div>
@@ -725,4 +939,17 @@ onMounted(load)
 }
 .mount-list { display: flex; flex-direction: column; gap: 6px; }
 .mount-item { display: flex; align-items: center; gap: 8px; }
+
+.term-view { background: rgba(0,0,0,.75); color: #d8e4ff; border-radius: 8px; }
+
+.chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.chart-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.chart-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+.chart-head strong { color: var(--text-1); font-size: 13px; }
+.spark { width: 100%; height: 44px; display: block; }
 </style>

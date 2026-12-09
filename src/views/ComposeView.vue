@@ -1,12 +1,33 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { call } from '@/services/tauri'
+import { call, errorText } from '@/services/tauri'
+import { useAppStore } from '@/stores/app'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { Container } from '@/types'
 
+const store = useAppStore()
+
+// Compose 项目分组（来自容器标签）
 const containers = ref<Container[]>([])
 const loading = ref(false)
 const expanded = ref<Set<string>>(new Set())
 const notice = ref('')
+const error = ref('')
+
+// Compose 文件操作
+const composeFile = ref('')
+const composeAvailable = ref<boolean | null>(null)
+const editing = ref(false)
+const editorContent = ref('')
+const editorSaving = ref(false)
+const editorErr = ref('')
+const opLog = ref<string[]>([])
+const opRunning = ref(false)
+const services = ref<any[]>([])
+const servicesLoading = ref(false)
+
+// 停止/重启确认
+const confirmAction = ref<'' | 'down' | 'restart'>('')
 
 const projects = computed(() => {
   const map = new Map<string, Container[]>()
@@ -28,7 +49,7 @@ const standalone = computed(() => containers.value.filter(c => !c.compose_projec
 async function load() {
   loading.value = true
   try { containers.value = await call<Container[]>('docker_list_containers', { all: true }) }
-  catch { containers.value = [] }
+  catch (e) { error.value = errorText(e) }
   finally { loading.value = false }
 }
 
@@ -38,17 +59,125 @@ function toggle(name: string) {
   expanded.value = s
 }
 
-onMounted(load)
+// ==================== compose 文件操作 ====================
+async function checkCompose() {
+  try { composeAvailable.value = await call<boolean>('compose_check') }
+  catch { composeAvailable.value = false }
+}
+
+async function loadFile() {
+  if (!composeFile.value.trim()) return
+  editorErr.value = ''
+  try {
+    editorContent.value = await call<string>('compose_read_file', { path: composeFile.value.trim() })
+    editing.value = true
+  } catch (e) { editorErr.value = errorText(e); editing.value = false }
+}
+
+async function saveFile() {
+  editorSaving.value = true; editorErr.value = ''
+  try {
+    await call('compose_write_file', { path: composeFile.value.trim(), content: editorContent.value })
+    notice.value = '✓ compose 文件已保存'
+  } catch (e) { editorErr.value = errorText(e) }
+  finally { editorSaving.value = false }
+}
+
+function pushLog(line: string) {
+  opLog.value = [...opLog.value.slice(-200), line]
+}
+
+async function composeOp(op: 'up' | 'down' | 'restart') {
+  if (op === 'down' && confirmAction.value === 'down') {
+    confirmAction.value = ''
+  } else if (op === 'down') {
+    confirmAction.value = 'down'
+    return
+  }
+  opRunning.value = true
+  opLog.value = [`▶ docker compose ${op} -f ${composeFile.value.trim()} ...`]
+  const cmdName = op === 'up' ? 'compose_up' : op === 'down' ? 'compose_down' : 'compose_restart'
+  try {
+    await call(cmdName, { file: composeFile.value.trim(), project: '' })
+    opLog.value = [...opLog.value, '✓ 完成']
+    await load()
+    await loadServices()
+  } catch (e) { opLog.value = [...opLog.value, `✗ ${errorText(e)}`] }
+  finally { opRunning.value = false }
+}
+
+async function loadServices() {
+  if (!composeFile.value.trim()) return
+  servicesLoading.value = true
+  try { services.value = await call<any[]>('compose_ps', { file: composeFile.value.trim(), project: '' }) }
+  catch { services.value = [] }
+  finally { servicesLoading.value = false }
+}
+
+onMounted(async () => {
+  await load()
+  await checkCompose()
+})
 </script>
 
 <template>
   <div>
-    <div class="row"><div><div class="page-title">Compose 项目</div><div class="page-sub">按 Compose label 自动分组</div></div>
+    <div class="row"><div><div class="page-title">Compose 项目</div><div class="page-sub">分组管理与 compose 文件操作</div></div>
       <div class="spacer"/><button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button></div>
+
+    <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }}</div>
     <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
+
+    <!-- compose 文件操作卡片 -->
+    <div class="card" style="margin-top:14px">
+      <div class="card-title">Compose 文件操作</div>
+      <div v-if="composeAvailable === false" class="error-panel" style="margin-bottom:12px">
+        当前发行版内没有 docker compose 插件。请在发行版内安装：<code class="mono">apt-get install docker-compose-v2</code> 或从 Docker 官方下载 compose 插件。
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <input v-model="composeFile" class="input mono" style="flex:1; min-width:280px"
+               placeholder="发行版内路径，如 /home/user/compose.yaml（~ 可用）" />
+        <button class="btn btn-sm" @click="loadFile" :disabled="!composeFile.trim()">📂 打开</button>
+        <button class="btn btn-sm" @click="loadServices" :disabled="!composeFile.trim()">📊 状态</button>
+      </div>
+      <div v-if="services.length" style="margin-top:12px; overflow-x:auto">
+        <table class="table">
+          <thead><tr><th>服务</th><th>镜像</th><th>状态</th><th>端口</th></tr></thead>
+          <tbody>
+            <tr v-for="s in services" :key="s.name">
+              <td><strong>{{ s.name }}</strong></td>
+              <td class="small">{{ s.image }}</td>
+              <td><span :class="['badge', s.state === 'running' ? 'badge-ok' : 'badge-warn']">{{ s.state || '—' }}</span></td>
+              <td class="mono small">{{ s.ports || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <template v-if="editing">
+        <div class="row" style="margin-top:12px">
+          <span class="small muted">正在编辑 <code class="mono">{{ composeFile }}</code></span>
+          <div class="spacer"/>
+          <button class="btn btn-sm btn-primary" @click="saveFile" :disabled="editorSaving">
+            <span v-if="editorSaving" class="spinner" /> 💾 保存
+          </button>
+          <button class="btn btn-sm" @click="editing=false">关闭编辑</button>
+        </div>
+        <textarea v-model="editorContent" class="input mono" spellcheck="false"
+                  style="margin-top:10px; width:100%; min-height:280px; font-size:12.5px; line-height:1.5; resize:vertical" />
+        <div v-if="editorErr" class="error-panel" style="margin-top:10px">{{ editorErr }}</div>
+        <div class="row" style="margin-top:12px; flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" @click="composeOp('up')" :disabled="opRunning || !composeAvailable">▶ Up（启动/重建）</button>
+          <button class="btn btn-sm" @click="composeOp('restart')" :disabled="opRunning || !composeAvailable">↻ Restart</button>
+          <button class="btn btn-sm btn-danger" @click="confirmAction='down'" :disabled="opRunning || !composeAvailable">⏹ Down（停止并移除）</button>
+        </div>
+        <div v-if="opLog.length" class="log-viewer" style="margin-top:12px; max-height:220px">{{ opLog.join('\n') }}</div>
+      </template>
+    </div>
+
     <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
     <template v-else>
-      <div v-if="!projects.length" class="empty"><div class="empty-icon">▤</div>未发现 Compose 项目<div class="small">使用 docker compose up 启动的项目会自动显示在这里</div></div>
+      <div v-if="!projects.length" class="empty" style="margin-top:14px"><div class="empty-icon">▤</div>未发现 Compose 项目<div class="small">使用 docker compose up 启动的项目会自动显示在这里</div></div>
       <div v-for="p in projects" :key="p.name" class="card" style="margin-top:14px">
         <div class="row">
           <strong style="font-size:15px">项目：{{ p.name }}</strong>
@@ -69,6 +198,13 @@ onMounted(load)
         <div class="small muted">{{ standalone.length }} 个 · 前往「容器」页面管理</div>
       </div>
     </template>
-    <div class="small muted" style="margin-top:12px">Compose up/down/logs 等直接操作规划于 V0.3 后续版本；当前自动按 com.docker.compose.project 标签分组。</div>
+
+    <ConfirmDialog
+      :open="confirmAction === 'down'"
+      title="⚠ 确认 Compose Down"
+      :message="`即将停止并移除「${composeFile}」定义的全部容器与网络。\n数据卷默认保留（--volumes 未指定）。确认继续？`"
+      confirm-text="确认 Down" danger
+      @confirm="composeOp('down')" @cancel="confirmAction=''"
+    />
   </div>
 </template>

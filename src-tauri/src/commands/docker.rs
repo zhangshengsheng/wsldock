@@ -4,10 +4,18 @@
 //! 若直接在同步命令里执行会占用 Tauri 主线程导致整个窗口卡死（拉取镜像时尤其明显）。
 
 use super::run_blocking;
+use crate::backend::command::CmdOutcome;
+use crate::backend::compose;
 use crate::docker::client::DockerClient;
+use crate::docker::stream;
 use crate::models::{err, ok, ApiError, ApiResponse};
 use crate::state::AppState;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
+
+/// 构造失败结果（后台任务异常时兜底）
+fn outcome_fail(msg: &str) -> CmdOutcome {
+    CmdOutcome { success: false, code: None, stdout: String::new(), stderr: msg.to_string() }
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct ContainerSummary {
@@ -355,5 +363,360 @@ pub async fn docker_commit_container(
     match run_blocking(move || client.commit_container(&id, &repo, &tag, author.as_deref(), message.as_deref())).await {
         Ok(image_id) => ok(serde_json::json!({ "image_id": image_id })),
         Err(e) => err(ApiError::new("COMMIT_FAILED", "提交镜像失败").with_detail(e)),
+    }
+}
+
+// ==================== P0/P1：重命名 / 网络卷 CRUD / 导入 / tag / push / build ====================
+
+/// 重命名容器。
+#[tauri::command]
+pub async fn docker_rename_container(id: String, new_name: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.rename_container(&id, &new_name)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("RENAME_FAILED", "重命名失败").with_detail(e)),
+    }
+}
+
+/// 创建网络。
+#[tauri::command]
+pub async fn docker_create_network(name: String, driver: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.create_network(&name, &driver)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("CREATE_NETWORK_FAILED", "创建网络失败").with_detail(e)),
+    }
+}
+
+/// 删除网络。
+#[tauri::command]
+pub async fn docker_remove_network(id: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.remove_network(&id)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("REMOVE_NETWORK_FAILED", "删除网络失败").with_detail(e)),
+    }
+}
+
+/// 创建数据卷。
+#[tauri::command]
+pub async fn docker_create_volume(name: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.create_volume(&name)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("CREATE_VOLUME_FAILED", "创建卷失败").with_detail(e)),
+    }
+}
+
+/// 删除数据卷。
+#[tauri::command]
+pub async fn docker_remove_volume(name: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.remove_volume(&name)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("REMOVE_VOLUME_FAILED", "删除卷失败").with_detail(e)),
+    }
+}
+
+/// 导入镜像 tar（docker load）。
+#[tauri::command]
+pub async fn docker_load_image(path: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    match run_blocking(move || client.load_image(&path)).await {
+        Ok(lines) => ok(serde_json::json!({ "output": lines.join("\n") })),
+        Err(e) => err(ApiError::new("LOAD_FAILED", "导入镜像失败").with_detail(e)),
+    }
+}
+
+/// 给镜像打标签。
+#[tauri::command]
+pub async fn docker_tag_image(source: String, repo: String, tag: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.tag_image(&source, &repo, &tag)).await {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("TAG_FAILED", "打标签失败").with_detail(e)),
+    }
+}
+
+/// 推送镜像，进度经 task:log 事件（task=push）。
+#[tauri::command]
+pub async fn docker_push_image(
+    app: AppHandle,
+    repo: String,
+    tag: String,
+    username: Option<String>,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> ApiResponse<()> {
+    let client = state.client();
+    let app2 = app.clone();
+    let result = run_blocking(move || {
+        client.push_image(&repo, &tag, username.as_deref(), password.as_deref(), |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "push", "line": line }));
+        })
+    })
+    .await;
+    match result {
+        Ok(_) => {
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "success": true }));
+            ok(())
+        }
+        Err(e) => {
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "success": false }));
+            err(ApiError::new("PUSH_FAILED", "推送镜像失败").with_detail(e))
+        }
+    }
+}
+
+/// 构建镜像，进度经 task:log 事件（task=build）。
+#[tauri::command]
+pub async fn docker_build_image(
+    app: AppHandle,
+    context_dir: String,
+    dockerfile: String,
+    repo: String,
+    tag: String,
+    state: State<'_, AppState>,
+) -> ApiResponse<()> {
+    let client = state.client();
+    let app2 = app.clone();
+    let result = run_blocking(move || {
+        client.build_image(&context_dir, &dockerfile, &repo, &tag, |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "build", "line": line }));
+        })
+    })
+    .await;
+    match result {
+        Ok(_) => {
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "success": true }));
+            ok(())
+        }
+        Err(e) => {
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "success": false }));
+            err(ApiError::new("BUILD_FAILED", "构建镜像失败").with_detail(e))
+        }
+    }
+}
+
+// ==================== 日志跟随（流式） ====================
+
+/// 开始跟随容器日志。输出经 log:stream 事件推送（{id, chunk}）。
+#[tauri::command]
+pub async fn docker_logs_follow(
+    app: AppHandle,
+    id: String,
+    tail: u32,
+    timestamps: bool,
+    state: State<'_, AppState>,
+) -> ApiResponse<()> {
+    let _ = state.client(); // 引擎预热（触发冷启动连接）
+    let app2 = app.clone();
+    let stop = stream::register_stream(&format!("logs:{}", id));
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = crate::backend::docker::ENGINE_HTTP.to_string();
+        let _ = stream::follow_logs(&base, &id, tail, timestamps, stop, |chunk| {
+            let _ = app2.emit("log:stream", serde_json::json!({ "id": id, "chunk": chunk }));
+        });
+        let _ = app2.emit("log:stream", serde_json::json!({ "id": id, "chunk": "", "closed": true }));
+    });
+    // 立即拉一次历史尾部，体验更连贯
+    ok(())
+}
+
+/// 停止跟随日志。
+#[tauri::command]
+pub async fn docker_logs_follow_stop(id: String) -> ApiResponse<()> {
+    stream::stop_stream(&format!("logs:{}", id));
+    ok(())
+}
+
+// ==================== 引擎事件流（通知中心） ====================
+
+/// 开始订阅引擎事件（全局单例）。事件经 docker:event 推送。
+#[tauri::command]
+pub async fn docker_events_start(app: AppHandle, state: State<'_, AppState>) -> ApiResponse<()> {
+    if stream::stream_running("docker-events") {
+        return ok(());
+    }
+    let client = state.client();
+    let _ = client; // 引擎地址在 stream 模块内部使用
+    let app2 = app.clone();
+    let stop = stream::register_stream("docker-events");
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = crate::backend::docker::ENGINE_HTTP.to_string();
+        let _ = stream::event_stream(&base, stop, |v| {
+            let _ = app2.emit("docker:event", v);
+        });
+    });
+    ok(())
+}
+
+/// 停止事件流。
+#[tauri::command]
+pub async fn docker_events_stop() -> ApiResponse<()> {
+    stream::stop_stream("docker-events");
+    ok(())
+}
+
+// ==================== 交互式终端 ====================
+
+/// 打开交互式终端。输出经 term:out 事件推送（{id, data}）。
+#[tauri::command]
+pub async fn docker_terminal_open(
+    app: AppHandle,
+    session_id: String,
+    container_id: String,
+    shell: String,
+    workdir: Option<String>,
+    user: Option<String>,
+) -> ApiResponse<()> {
+    let app2 = app.clone();
+    let result = run_blocking(move || {
+        let base = crate::backend::docker::ENGINE_HTTP.to_string();
+        stream::open_terminal(
+            &base,
+            &container_id,
+            &shell,
+            workdir.as_deref(),
+            user.as_deref(),
+            &session_id,
+            move |id, data| {
+                let text = String::from_utf8_lossy(data);
+                let _ = app2.emit("term:out", serde_json::json!({ "id": id, "data": text }));
+            },
+        )
+    })
+    .await;
+    match result {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("TERM_OPEN_FAILED", "打开终端失败").with_detail(e)),
+    }
+}
+
+/// 向终端发送输入。
+#[tauri::command]
+pub async fn docker_terminal_input(session_id: String, data: String) -> ApiResponse<()> {
+    match stream::terminal_input(&session_id, data.as_bytes()) {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("TERM_INPUT_FAILED", "发送失败").with_detail(e)),
+    }
+}
+
+/// 调整终端尺寸。
+#[tauri::command]
+pub async fn docker_terminal_resize(session_id: String, width: u32, height: u32) -> ApiResponse<()> {
+    let base = crate::backend::docker::ENGINE_HTTP.to_string();
+    match stream::terminal_resize(&base, &session_id, width, height) {
+        Ok(_) => ok(()),
+        Err(e) => err(ApiError::new("TERM_RESIZE_FAILED", "调整尺寸失败").with_detail(e)),
+    }
+}
+
+/// 关闭终端。
+#[tauri::command]
+pub async fn docker_terminal_close(session_id: String) -> ApiResponse<()> {
+    stream::close_terminal(&session_id);
+    ok(())
+}
+
+// ==================== Compose 项目 ====================
+
+/// 检查发行版内 compose 是否可用。
+#[tauri::command]
+pub async fn compose_check(state: State<'_, AppState>) -> ApiResponse<bool> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::compose_available(&distro)).await {
+        Ok(v) => ok(v),
+        Err(e) => err(ApiError::new("COMPOSE_CHECK_FAILED", "检查失败").with_detail(e.to_string())),
+    }
+}
+
+/// compose 项目服务列表。
+#[tauri::command]
+pub async fn compose_ps(file: String, project: String, state: State<'_, AppState>) -> ApiResponse<Vec<compose::ComposeService>> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::compose_ps(&distro, &file, &project)).await {
+        Ok(Ok(list)) => ok(list),
+        Ok(Err(e)) => err(ApiError::new("COMPOSE_PS_FAILED", "查询 Compose 状态失败").with_detail(e)),
+        Err(e) => err(ApiError::new("COMPOSE_PS_FAILED", "查询 Compose 状态失败").with_detail(e.to_string())),
+    }
+}
+
+/// compose up -d，进度经 task:log（task=compose）。
+#[tauri::command]
+pub async fn compose_up(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let distro = state.distro();
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        compose::compose_up(&distro, &file, &project, |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+        })
+    })
+    .await
+    .unwrap_or_else(|_| outcome_fail("后台任务异常"));
+    if result.success {
+        ok(())
+    } else {
+        err(ApiError::new("COMPOSE_UP_FAILED", "Compose 启动失败").with_detail(result.combined()))
+    }
+}
+
+/// compose down。
+#[tauri::command]
+pub async fn compose_down(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let distro = state.distro();
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        compose::compose_down(&distro, &file, &project, |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+        })
+    })
+    .await
+    .unwrap_or_else(|_| outcome_fail("后台任务异常"));
+    if result.success {
+        ok(())
+    } else {
+        err(ApiError::new("COMPOSE_DOWN_FAILED", "Compose 停止失败").with_detail(result.combined()))
+    }
+}
+
+/// compose restart。
+#[tauri::command]
+pub async fn compose_restart(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let distro = state.distro();
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        compose::compose_restart(&distro, &file, &project, |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+        })
+    })
+    .await
+    .unwrap_or_else(|_| outcome_fail("后台任务异常"));
+    if result.success {
+        ok(())
+    } else {
+        err(ApiError::new("COMPOSE_RESTART_FAILED", "Compose 重启失败").with_detail(result.combined()))
+    }
+}
+
+/// 读取 compose 文件内容。
+#[tauri::command]
+pub async fn compose_read_file(path: String, state: State<'_, AppState>) -> ApiResponse<String> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::read_compose_file(&distro, &path)).await {
+        Ok(Ok(c)) => ok(c),
+        Ok(Err(e)) => err(ApiError::new("COMPOSE_READ_FAILED", "读取文件失败").with_detail(e)),
+        Err(e) => err(ApiError::new("COMPOSE_READ_FAILED", "读取文件失败").with_detail(e.to_string())),
+    }
+}
+
+/// 保存 compose 文件内容。
+#[tauri::command]
+pub async fn compose_write_file(path: String, content: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::write_compose_file(&distro, &path, &content)).await {
+        Ok(Ok(_)) => ok(()),
+        Ok(Err(e)) => err(ApiError::new("COMPOSE_WRITE_FAILED", "保存文件失败").with_detail(e)),
+        Err(e) => err(ApiError::new("COMPOSE_WRITE_FAILED", "保存文件失败").with_detail(e.to_string())),
     }
 }

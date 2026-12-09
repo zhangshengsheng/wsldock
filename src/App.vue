@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, computed, watch } from 'vue'
+import { onMounted, onUnmounted, ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { getVersion } from '@tauri-apps/api/app'
 import { useAppStore } from '@/stores/app'
@@ -14,11 +14,37 @@ const route = useRoute()
 const store = useAppStore()
 
 const navGroups = [
-  { label: '工作区', icon: 'workspace', items: ['dashboard', 'containers', 'compose', 'images', 'networks', 'volumes'] },
+  { label: '工作区', icon: 'workspace', items: ['dashboard', 'containers', 'compose', 'images', 'templates', 'networks', 'volumes'] },
   { label: '系统', icon: 'system', items: ['system', 'migration', 'settings'] },
 ]
 
 const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
+
+// 通知面板
+const notifOpen = ref(false)
+function toggleNotif() {
+  notifOpen.value = !notifOpen.value
+  if (notifOpen.value) store.markEventsRead()
+}
+
+function onDocClickForNotif(e: MouseEvent) {
+  if (!(e.target as HTMLElement).closest('.notif-area')) notifOpen.value = false
+}
+onMounted(() => document.addEventListener('click', onDocClickForNotif))
+onUnmounted(() => document.removeEventListener('click', onDocClickForNotif))
+
+function fmtEventTime(ts: number) {
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+}
+const actionText: Record<string, string> = {
+  die: '退出', exited: '退出', start: '启动', stop: '停止', restart: '重启',
+  kill: '被终止', pause: '暂停', unpause: '恢复', create: '创建', destroy: '删除',
+  rename: '重命名', update: '更新', oom: '内存溢出 (OOM)',
+}
+
+// 引擎上线后启动事件流
+watch(() => store.apiOnline, (online) => { if (online) store.startEvents() })
 
 onMounted(async () => {
   document.documentElement.classList.toggle('dark', store.dark)
@@ -101,6 +127,28 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
           </div>
         </div>
         <div class="spacer" />
+        <!-- 通知中心 -->
+        <div class="notif-area" style="position:relative">
+          <button class="btn btn-sm" title="Docker 事件通知" @click.stop="toggleNotif">
+            🔔
+            <span v-if="store.unreadEvents" class="notif-badge">{{ store.unreadEvents > 99 ? '99+' : store.unreadEvents }}</span>
+          </button>
+          <div v-if="notifOpen" class="notif-panel">
+            <div class="row" style="padding:10px 12px; border-bottom:1px solid var(--border)">
+              <strong class="small">Docker 事件</strong>
+              <div class="spacer" />
+              <button class="btn btn-sm" @click="store.clearEvents()">清空</button>
+            </div>
+            <div class="notif-list">
+              <div v-if="!store.events.length" class="small muted" style="padding:20px; text-align:center">暂无事件</div>
+              <div v-for="(ev, i) in store.events" :key="i" class="notif-item">
+                <span class="small mono muted">{{ fmtEventTime(ev.time) }}</span>
+                <span :class="['badge', 'small', ['die','exited','kill','oom','destroy'].includes(ev.action) ? 'badge-err' : 'badge-ok']">{{ actionText[ev.action] || ev.action }}</span>
+                <span class="small" style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{ ev.actor || ev.attrs.name || ev.type }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
         <span :class="['badge', store.apiOnline ? 'badge-ok' : 'badge-err']">
           <span :class="['dot', store.apiOnline ? 'dot-ok' : 'dot-err']" />
           {{ store.engineStatusText }}
@@ -119,3 +167,38 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
     <TaskDrawer />
   </div>
 </template>
+
+<style scoped>
+.notif-badge {
+  background: var(--danger, #d64545);
+  color: #fff;
+  border-radius: 999px;
+  font-size: 10px;
+  padding: 1px 6px;
+  margin-left: 4px;
+  font-weight: 600;
+}
+.notif-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 340px;
+  max-height: 420px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1, #fff);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.18);
+  z-index: 60;
+}
+.notif-list { overflow-y: auto; }
+.notif-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.notif-item:last-child { border-bottom: none; }
+</style>
