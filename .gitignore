@@ -1,0 +1,25 @@
+# 依赖与构建产物
+node_modules/
+dist/
+target/
+src-tauri/target/
+
+# 日志
+*.log
+
+# 调试截图
+screenshot*.png
+ver_*.png
+tauri_*.png
+app.log
+
+# 旧 egui 版备份（历史归档，不纳入仓库）
+legacy-egui-src/
+legacy-egui-Cargo.toml
+/Cargo.toml
+/Cargo.lock
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

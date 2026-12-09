@@ -1,0 +1,90 @@
+# wsldock
+
+Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管理能力。
+
+- **技术栈**：Tauri 2 + Rust + Vue 3 + TypeScript（v0.2 起；v0.1 为 egui 原生版，代码在 `legacy-egui-src/`）
+- **理念**：参考 berth —— 原生窗口、单进程后端、不捆绑引擎；额外提供一键安装、迁移与镜像加速
+- **原则**：数据安全优先于自动化；状态真实优先于界面好看；可恢复优先于一键操作
+
+## 功能
+
+### 总览 Dashboard
+- 引擎在线状态、资源概览（容器/镜像/网络/卷计数）
+- 六项环境体检（WSL / Docker / 引擎 / docker 组 / TCP 端点 / API）
+- Engine 详情（版本、OS、内核、CPU、内存、存储驱动）
+
+### 容器 Containers
+- 列表、搜索、状态过滤、多选批量操作
+- 启动 / 停止 / 重启 / 暂停 / 删除（确认对话框）
+- 日志查看（行数控制、时间戳、复制）
+
+### 镜像 Images / Compose / 网络 / 卷
+- 镜像列表、拉取（进度）、删除
+- Compose 项目按 `com.docker.compose.project` 标签自动分组
+- 网络与卷概览（CRUD 规划于 V0.3）
+
+### 系统 System
+- WSL 发行版列表、设为目标、设置默认
+- 引擎启停 / 重启（危险操作二次确认）
+- 一键诊断报告（脱敏，可复制）
+
+### 安装与连接 Settings
+- 目标发行版选择
+- 一键安装 Docker（apt）+ 加入 docker 组 + 配置 TCP 端点
+- **镜像代理（国内加速）** —— 见下
+
+### 迁移与重装 Migration
+- Docker Desktop 检测（应用 + 内部发行版 + 数据量）
+- `docker-desktop-data` 的 `/var/lib/docker` 迁移到目标发行版（先备份）
+- 卸载 Docker Desktop（注销发行版与卸载应用分别报告）
+- WSL 指定盘安装（`wsl --install -d X --location <路径>`）
+- 重装 WSL（输入确认短语 `REINSTALL WSL` + 二次确认）
+
+## 镜像代理（国内加速）
+
+解决"国内直接拉 Docker Hub 镜像失败"的问题，提供两种互补方式：
+
+1. **registry-mirrors（引擎级）**：写入 `/etc/docker/daemon.json` 的 `registry-mirrors` 字段并重启引擎。内置 DaoCloud、中科大、网易、腾讯云等预设，也支持阿里云专属地址与自定义 URL。
+   - 注意：不写 `hosts` 字段，避免与 systemd 的 `-H fd://` 冲突（这是之前的踩坑点）。
+2. **拉取前缀（应用级）**：拉取时自动把镜像名改写为带代理前缀的地址，例如 `nginx:latest` → `docker.m.daocloud.io/library/nginx:latest`。带 registry 的镜像（如 `ghcr.io/...`）不会被改写。
+   - 设置页提供实时预览与 `alpine` 拉取测试。
+
+## 构建
+
+```bash
+# 前端
+npm install
+npm run build
+
+# Tauri 应用（仅 exe，不打包安装器）
+npx tauri build --no-bundle
+# 产物：src-tauri/target/release/wsldock.exe
+
+# 完整安装包（需联网下载 WiX）
+npx tauri build
+```
+
+## 工作原理
+
+- 后端通过 HTTP 连接 WSL2 内的 Docker Engine（默认 `http://127.0.0.1:2375`）
+- daemon 用 systemd drop-in 同时监听 unix socket 与 localhost TCP（避免 `daemon.json` 的 `hosts` 与 `-H fd://` 冲突）
+- 所有 `wsl.exe` 调用集中管理，自动识别 UTF-16LE 输出，并隐藏控制台黑框
+- 安装/迁移等长任务在后台线程执行，通过 Tauri 事件推送日志
+- 前端只调用明确声明的 Tauri commands，统一 `ApiResult<T>` 响应
+
+## 安全说明
+
+- TCP 端点只绑定 `127.0.0.1`，不对公网暴露；但本机任何进程都能访问（等同 root 级容器权限）
+- 生产环境建议 TLS 或 Named Pipe 桥接
+- 高风险操作（删除、迁移、卸载、重装）均有确认流程，重装需输入确认短语
+- 诊断报告不导出令牌、密码、Registry 凭据
+
+## 版本规划（来自 PRD）
+
+- V0.1 现有功能稳定化 ✅
+- V0.2 迁移与数据安全 ✅
+- V0.3 管理能力补齐（容器详情、实时日志 follow、网络/卷 CRUD、Compose up/down）— 部分规划
+- V0.4 开发者体验（Exec 终端、镜像构建、资源监控、托盘）— 规划
+- V1.0 桌面替代目标（多连接、安全 Bridge、备份恢复、完整诊断）— 规划
+
+> 标注"规划"的能力尚未实现，界面中以说明文字呈现，不作为可用功能展示。

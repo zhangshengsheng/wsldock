@@ -1,0 +1,105 @@
+<script setup lang="ts">
+import { onMounted, computed, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { useAppStore } from '@/stores/app'
+import { call } from '@/services/tauri'
+import TaskDrawer from '@/components/TaskDrawer.vue'
+
+const router = useRouter()
+const route = useRoute()
+const store = useAppStore()
+
+const navGroups = [
+  { label: '工作区', items: ['dashboard', 'containers', 'compose', 'images', 'networks', 'volumes'] },
+  { label: '系统', items: ['system', 'migration', 'settings'] },
+]
+
+const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
+
+onMounted(async () => {
+  document.documentElement.classList.toggle('dark', store.dark)
+  await store.setupEventListeners()
+  await store.init()
+  // 恢复代理前缀设置
+  if (store.prefixTemplate) {
+    try { await call('proxy_set_prefix', { template: store.prefixTemplate }) } catch {}
+  }
+  // 定时刷新状态
+  setInterval(() => { if (!store.loading) store.refreshHealth() }, 15000)
+})
+
+watch(() => store.dark, (v) => document.documentElement.classList.toggle('dark', v))
+
+function goto(name: string) { router.push({ name }) }
+function isActive(name: string) { return route.name === name }
+function metaOf(name: string) { return router.getRoutes().find(r => r.name === name)?.meta || {} }
+</script>
+
+<template>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">◆</span>
+        <div>
+          <div class="brand-name">wsldock</div>
+          <div class="brand-sub">WSL2 DOCKER</div>
+        </div>
+      </div>
+
+      <div class="engine-pill">
+        <span :class="['dot', store.apiOnline ? 'dot-ok' : 'dot-err']" />
+        <div style="min-width:0">
+          <div class="pill-title">{{ store.engineStatusText }}</div>
+          <div class="pill-sub">{{ store.distro || '未选择发行版' }}</div>
+        </div>
+      </div>
+
+      <template v-for="group in navGroups" :key="group.label">
+        <div class="nav-group">{{ group.label }}</div>
+        <a v-for="name in group.items" :key="name" class="nav-item" :class="{ active: isActive(name) }" @click="goto(name)">
+          <span class="icon">{{ metaOf(name).icon }}</span>
+          <span>{{ metaOf(name).title }}</span>
+        </a>
+      </template>
+
+      <div class="sidebar-footer">
+        <button class="btn" style="width:100%; justify-content:center" @click="store.refreshHealth()" :disabled="store.loading">
+          <span v-if="store.loading" class="spinner" />
+          <span v-else>🔄</span> 刷新状态
+        </button>
+        <div class="row" style="margin-top:10px; justify-content:space-between">
+          <span class="small muted">主题</span>
+          <button class="btn btn-sm" @click="store.dark = !store.dark">{{ store.dark ? '☀ 浅色' : '🌙 深色' }}</button>
+        </div>
+        <div class="small muted" style="margin-top:10px">v0.2.0 · Tauri 2</div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span class="topbar-icon">{{ (route.meta.icon as string) || '◆' }}</span>
+          <div>
+            <div style="font-weight:650; letter-spacing:-.01em">{{ pageTitle }}</div>
+            <div class="small muted">{{ store.distro || '未选择发行版' }} · Docker Engine</div>
+          </div>
+        </div>
+        <div class="spacer" />
+        <span :class="['badge', store.apiOnline ? 'badge-ok' : 'badge-err']">
+          <span :class="['dot', store.apiOnline ? 'dot-ok' : 'dot-err']" />
+          {{ store.engineStatusText }}
+        </span>
+        <span v-if="store.health?.docker_version" class="small muted mono">{{ store.health.docker_version }}</span>
+        <button class="btn btn-sm" @click="store.refreshHealth()">🔄 刷新</button>
+      </header>
+
+      <main class="content">
+        <router-view v-slot="{ Component }">
+          <component :is="Component" />
+        </router-view>
+      </main>
+    </div>
+
+    <TaskDrawer />
+  </div>
+</template>

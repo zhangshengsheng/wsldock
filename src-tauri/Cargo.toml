@@ -1,0 +1,29 @@
+[package]
+name = "wsldock"
+version = "0.2.0"
+description = "Windows + WSL2 Docker Desktop manager (Tauri 2 + Vue 3)"
+authors = ["wsldock"]
+edition = "2021"
+
+[lib]
+name = "wsldock_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", features = ["blocking", "json"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 2
+strip = true
+lto = true
+codegen-units = 1
