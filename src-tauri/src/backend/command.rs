@@ -12,7 +12,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// 构建一个不弹出控制台窗口的 Command（Windows 上隐藏黑框）
-fn silent_command(program: &str) -> Command {
+pub fn silent_command(program: &str) -> Command {
     let mut c = Command::new(program);
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);

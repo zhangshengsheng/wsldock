@@ -139,6 +139,8 @@ pub async fn versions_update_wsl(state: State<'_, AppState>) -> ApiResponse<serd
 #[tauri::command]
 pub async fn set_distro(distro: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
     state.set_distro(&distro);
+    // 切换目标发行版后，保活会话也要跟着切到新发行版
+    state.keepalive_start(&distro);
     ok(serde_json::json!({ "distro": distro }))
 }
 

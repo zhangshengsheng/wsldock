@@ -27,6 +27,7 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 - WSL 发行版列表、设为目标、设置默认
 - 引擎启停 / 重启（危险操作二次确认）
 - 一键诊断报告（脱敏，可复制）
+- **版本与更新**：Docker / WSL 当前版本 vs 最新版本，三态判断（需更新 / 已是最新 / 无法检查），一键升级（需输入确认短语）
 
 ### 安装与连接 Settings
 - 目标发行版选择
@@ -70,7 +71,8 @@ npx tauri build
 - daemon 用 systemd drop-in 同时监听 unix socket 与 localhost TCP（避免 `daemon.json` 的 `hosts` 与 `-H fd://` 冲突）
 - 所有 `wsl.exe` 调用集中管理，自动识别 UTF-16LE 输出，并隐藏控制台黑框
 - 安装/迁移等长任务在后台线程执行，通过 Tauri 事件推送日志
-- 前端只调用明确声明的 Tauri commands，统一 `ApiResult<T>` 响应
+- 前端只调用明确声明的 Tauri commands，统一 `Result<T, ApiError>`（前端 `ApiResponse<T>`）响应
+- Tauri 2 需要显式权限：`src-tauri/capabilities/default.json` 授予 `core:event:default` 等能力，否则前端 `listen()` 会抛错并中断初始化
 
 ## 安全说明
 

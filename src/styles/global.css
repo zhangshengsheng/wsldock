@@ -241,7 +241,16 @@ code { font-size: .92em; }
   padding: 18px 14px;
   flex-shrink: 0;
   position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
+
+/* 侧栏子项不参与压缩，避免窗口变矮时状态卡被裁切 */
+.sidebar > .brand,
+.sidebar > .engine-pill,
+.sidebar > .nav-group,
+.sidebar > .nav-item,
+.sidebar > .sidebar-footer { flex-shrink: 0; }
 
 .brand { display: flex; align-items: center; gap: 11px; padding: 2px 6px 18px; }
 .brand-mark {

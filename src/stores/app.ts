@@ -24,6 +24,7 @@ export const useAppStore = defineStore('app', () => {
   )
 
   async function refreshHealth() {
+    if (loading.value) return
     loading.value = true
     try {
       const h = await call<HealthReport>('health_check')
@@ -36,10 +37,30 @@ export const useAppStore = defineStore('app', () => {
     } finally {
       loading.value = false
     }
+    scheduleRetry()
+  }
+
+  // 引擎未就绪时自动补测几次：WSL 冷启动后 dockerd 需要十几秒才 active，
+  // 只靠 15 秒轮询会让用户长时间看到"未连接"。
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryCount = 0
+  function scheduleRetry() {
+    if (apiOnline.value) { retryCount = 0; return }
+    if (retryCount >= 5) return
+    retryCount++
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => { refreshHealth() }, 3000)
   }
 
   async function refreshDistros() {
-    distros.value = await tryCall<Distro[]>('wsl_list_distros') || []
+    try {
+      distros.value = (await call<Distro[]>('wsl_list_distros')) || []
+    } catch (e) {
+      // 单条命令失败不应让整个初始化崩掉，退回到状态接口再试一次
+      console.warn('[wsldock] wsl_list_distros 失败，改用 wsl_get_status', e)
+      const st = await tryCall<{ distros?: Distro[] }>('wsl_get_status')
+      distros.value = st?.distros || []
+    }
     if (!distro.value && distros.value.length) {
       distro.value = distros.value.find(d => d.is_default)?.name || distros.value[0].name
       await call('set_distro', { distro: distro.value })

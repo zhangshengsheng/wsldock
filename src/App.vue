@@ -18,7 +18,12 @@ const pageTitle = computed(() => (route.meta.title as string) || 'wsldock')
 
 onMounted(async () => {
   document.documentElement.classList.toggle('dark', store.dark)
-  await store.setupEventListeners()
+  // 事件监听失败不应阻断后续状态加载
+  try {
+    await store.setupEventListeners()
+  } catch (e) {
+    console.warn('[wsldock] 事件监听不可用，任务日志将不会实时刷新', e)
+  }
   await store.init()
   // 恢复代理前缀设置
   if (store.prefixTemplate) {

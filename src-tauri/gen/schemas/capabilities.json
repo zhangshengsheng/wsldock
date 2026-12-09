@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"wsldock 主窗口默认权限：事件监听、窗口基础能力","local":true,"windows":["main"],"permissions":["core:default","core:event:default","core:window:default"]}}

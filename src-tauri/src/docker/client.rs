@@ -76,7 +76,18 @@ impl DockerClient {
         if !resp.status().is_success() {
             return Err(format!("引擎返回 {}", resp.status()));
         }
-        resp.json::<EngineInfo>().map_err(|e| e.to_string())
+        let mut e = resp.json::<EngineInfo>().map_err(|e| e.to_string())?;
+        // Docker 28+ 的 /info 不再返回 ApiVersion，需从 /version 补齐
+        if e.api_version.is_empty() {
+            if let Ok(r) = client.get(self.url("/version")).send() {
+                if let Ok(v) = r.json::<serde_json::Value>() {
+                    if let Some(s) = v.get("ApiVersion").and_then(|x| x.as_str()) {
+                        e.api_version = s.to_string();
+                    }
+                }
+            }
+        }
+        Ok(e)
     }
 
     pub fn list_containers(&self, all: bool) -> Result<Vec<Container>, String> {

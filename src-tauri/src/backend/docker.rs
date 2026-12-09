@@ -218,22 +218,67 @@ pub struct HealthReport {
 }
 
 pub fn health_check(distro: &str, user: &str) -> HealthReport {
-    let installed = is_docker_installed(distro);
+    // 发行版是否存在：优先按名字精确匹配，列表读取失败时退回"名字非空"判断
+    let distros = list_distros();
+    let distro_installed = if distros.is_empty() {
+        !distro.is_empty()
+    } else {
+        distros.iter().any(|d| d.name == distro)
+    };
+
+    if distro.is_empty() {
+        return HealthReport {
+            distro_installed,
+            docker_installed: false,
+            engine_running: false,
+            user_in_group: false,
+            tcp_ready: false,
+            docker_version: String::new(),
+        };
+    }
+
+    // 一次 wsl.exe 调用采集全部指标：冷启动时每次调用可达数秒，逐项检查会拖到几十秒。
+    let script = format!(
+        r#"
+command -v docker >/dev/null 2>&1 && echo "DOCKER_BIN=yes" || echo "DOCKER_BIN=no"
+echo "VERSION=$(docker --version 2>/dev/null | tr -d '\n')"
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl is-active --quiet docker && echo "ENGINE=yes" || echo "ENGINE=no"
+elif command -v service >/dev/null 2>&1; then
+  service docker status >/dev/null 2>&1 && echo "ENGINE=yes" || echo "ENGINE=no"
+else
+  pgrep -x dockerd >/dev/null 2>&1 && echo "ENGINE=yes" || echo "ENGINE=no"
+fi
+id -nG {user} 2>/dev/null | tr ' ' '\n' | grep -qx docker && echo "GROUP=yes" || echo "GROUP=no"
+if command -v ss >/dev/null 2>&1; then
+  ss -ltn 2>/dev/null | grep -q ':2375' && echo "TCP=yes" || echo "TCP=no"
+elif command -v netstat >/dev/null 2>&1; then
+  netstat -ltn 2>/dev/null | grep -q ':2375' && echo "TCP=yes" || echo "TCP=no"
+else
+  curl -s --max-time 2 http://127.0.0.1:2375/_ping >/dev/null 2>&1 && echo "TCP=yes" || echo "TCP=no"
+fi
+"#,
+        user = user
+    );
+
+    let out = run_in_distro(distro, &script);
+    let text = out.combined();
+    let field = |key: &str| -> String {
+        let prefix = format!("{}=", key);
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(prefix.as_str()).map(|v| v.trim().to_string()))
+            .unwrap_or_default()
+    };
+    let yes = |key: &str| field(key).eq_ignore_ascii_case("yes");
+
+    let installed = yes("DOCKER_BIN");
     HealthReport {
-        distro_installed: !list_distros().is_empty(),
+        distro_installed,
         docker_installed: installed,
-        engine_running: if installed { is_engine_running(distro) } else { false },
-        user_in_group: if installed {
-            is_user_in_docker_group(distro, user)
-        } else {
-            false
-        },
-        tcp_ready: if installed { is_tcp_endpoint_ready(distro) } else { false },
-        docker_version: if installed {
-            docker_version(distro)
-        } else {
-            String::new()
-        },
+        engine_running: installed && yes("ENGINE"),
+        user_in_group: installed && yes("GROUP"),
+        tcp_ready: installed && yes("TCP"),
+        docker_version: if installed { field("VERSION") } else { String::new() },
     }
 }
 

@@ -62,6 +62,22 @@ pub fn run() {
             commands::proxy::proxy_test,
             commands::proxy::proxy_preview,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running wsldock application");
+        .setup(|app| {
+            // 应用启动即为目标发行版建立保活会话，避免 WSL2 空闲回收导致引擎掉线
+            use tauri::Manager;
+            let st = app.state::<AppState>();
+            let d = st.distro();
+            if !d.is_empty() {
+                st.keepalive_start(&d);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building wsldock application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                app_handle.state::<AppState>().keepalive_stop();
+            }
+        });
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { call, tryCall } from '@/services/tauri'
@@ -29,7 +29,13 @@ async function load() {
   loadingStats.value = false
 }
 
-onMounted(async () => { await store.refreshHealth(); await load() })
+// 引擎上线后自动补拉数据（挂载时可能还没连上，之后要靠监听恢复，否则详情永远是空的）
+watch(() => store.apiOnline, (online) => { if (online) load() })
+// 体检刷新后若详情仍为空（上次请求撞在引擎启动过程中），再补一次
+watch(() => store.health, () => { if (store.apiOnline && !info.value) load() })
+onMounted(async () => {
+  if (store.apiOnline) await load()
+})
 
 function fmtSize(n: number) {
   if (!n) return '0 B'

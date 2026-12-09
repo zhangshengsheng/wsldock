@@ -7,6 +7,8 @@ pub struct AppState {
     pub client: Mutex<DockerClient>,
     pub distro: Mutex<String>,
     pub user: Mutex<String>,
+    /// 保活会话：应用运行期间持有一个常驻 WSL 进程，避免 VM 空闲回收
+    pub keepalive: Mutex<Option<std::process::Child>>,
 }
 
 impl AppState {
@@ -19,6 +21,27 @@ impl AppState {
             client: Mutex::new(DockerClient::default()),
             distro: Mutex::new(distro),
             user: Mutex::new(user),
+            keepalive: Mutex::new(None),
+        }
+    }
+
+    /// 为指定发行版启动保活会话（会先结束旧的）。
+    pub fn keepalive_start(&self, distro: &str) {
+        self.keepalive_stop();
+        if let Some(child) = crate::backend::wsl::spawn_keepalive(distro) {
+            if let Ok(mut slot) = self.keepalive.lock() {
+                *slot = Some(child);
+            }
+        }
+    }
+
+    /// 结束保活会话，让 WSL 恢复正常空闲回收。
+    pub fn keepalive_stop(&self) {
+        if let Ok(mut slot) = self.keepalive.lock() {
+            if let Some(mut child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 

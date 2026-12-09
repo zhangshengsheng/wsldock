@@ -1,7 +1,8 @@
 //! WSL 检测、安装与发行版管理
 
-use super::command::{run_program, CmdOutcome};
+use super::command::{run_program, silent_command, CmdOutcome};
 use serde::Serialize;
+use std::process::{Child, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum DistroState {
@@ -110,6 +111,21 @@ pub fn install_wsl_core() -> CmdOutcome {
 /// 关闭某个发行版。
 pub fn shutdown_distro(distro: &str) -> CmdOutcome {
     run_program("wsl.exe", &["-t", distro])
+}
+
+/// 启动一个常驻会话，避免 WSL2 因空闲（默认 vmIdleTimeout 60 秒）关掉整个 VM
+/// 导致引擎"莫名掉线"。返回的 Child 需要由调用方持有，进程结束即失效。
+pub fn spawn_keepalive(distro: &str) -> Option<Child> {
+    if distro.is_empty() {
+        return None;
+    }
+    silent_command("wsl.exe")
+        .args(["-d", distro, "-u", "root", "--", "sleep", "infinity"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
 }
 
 /// 检查指定发行版是否在运行（通过 wsl -l -v 解析）。
