@@ -87,6 +87,7 @@ pub fn run() {
             commands::docker::docker_terminal_resize,
             commands::docker::docker_terminal_close,
             commands::docker::compose_check,
+            commands::docker::compose_install,
             commands::docker::compose_ps,
             commands::docker::compose_up,
             commands::docker::compose_down,

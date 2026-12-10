@@ -2,7 +2,7 @@
 //!
 //! 文件路径/内容由 base64 经 shell 传输，避免引号与特殊字符转义问题。
 
-use super::command::{run_in_distro, CmdOutcome};
+use super::command::{run_in_distro, run_in_distro_streaming, CmdOutcome};
 
 /// shell 单引号安全包装
 fn sq(s: &str) -> String {
@@ -12,6 +12,61 @@ fn sq(s: &str) -> String {
 /// 检查发行版内 compose 插件是否可用（docker compose version）
 pub fn compose_available(distro: &str) -> bool {
     run_in_distro(distro, "docker compose version >/dev/null 2>&1").success
+}
+
+/// 自动安装 compose 插件（带流式日志）。
+/// 优先 Ubuntu 仓库的 docker-compose-v2（提供 `docker compose` CLI 插件），
+/// 失败再尝试 Docker 官方 apt 仓库的 docker-compose-plugin，装完验证可用性。
+pub fn install_compose_plugin<F>(distro: &str, mut log: F) -> CmdOutcome
+where
+    F: FnMut(&str),
+{
+    log(&format!("[1/4] 更新 apt 索引（发行版: {}）...", distro));
+    let r1 = run_in_distro_streaming(
+        distro,
+        "export DEBIAN_FRONTEND=noninteractive; apt-get update -y 2>&1 | tail -3",
+        |l| log(l),
+    );
+    if !r1.success {
+        return r1;
+    }
+
+    log("[2/4] 安装 docker-compose-v2（Ubuntu 仓库）...");
+    let r2 = run_in_distro_streaming(
+        distro,
+        "export DEBIAN_FRONTEND=noninteractive; apt-get install -y docker-compose-v2 2>&1 | tail -5",
+        |l| log(l),
+    );
+
+    if !r2.success {
+        log("docker-compose-v2 不可用，尝试 Docker 官方仓库的 docker-compose-plugin...");
+        let r2b = run_in_distro_streaming(
+            distro,
+            "export DEBIAN_FRONTEND=noninteractive; apt-get install -y docker-compose-plugin 2>&1 | tail -5",
+            |l| log(l),
+        );
+        if !r2b.success {
+            return CmdOutcome {
+                success: false,
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "两种安装源均失败：请确认发行版 apt 源可用（Ubuntu 22.04+ 的 universe 仓库含 docker-compose-v2）".to_string(),
+            };
+        }
+    }
+
+    log("[3/4] 验证 docker compose 插件...");
+    let v = run_in_distro(distro, "docker compose version 2>&1");
+    let ver = v.combined().trim().to_string();
+    log(&ver);
+
+    log("[4/4] 完成");
+    CmdOutcome {
+        success: v.success,
+        code: if v.success { Some(0) } else { Some(1) },
+        stdout: ver,
+        stderr: String::new(),
+    }
 }
 
 /// compose 文件内容（读）。路径为发行版内路径。
@@ -204,4 +259,4 @@ fn decode_base64(s: &str) -> Option<String> {
 }
 
 #[allow(unused_imports)]
-use super::command::run_in_distro_streaming;
+use super::command::run_in_distro_streaming as _rirs_alias;

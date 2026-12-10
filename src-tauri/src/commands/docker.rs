@@ -740,6 +740,26 @@ pub async fn compose_check(state: State<'_, AppState>) -> ApiResponse<bool> {
     }
 }
 
+/// 自动安装 compose 插件（apt docker-compose-v2，失败回退 docker-compose-plugin），
+/// 进度经 task:log（task=compose-install）。
+#[tauri::command]
+pub async fn compose_install(app: AppHandle, state: State<'_, AppState>) -> ApiResponse<bool> {
+    let distro = state.distro();
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        compose::install_compose_plugin(&distro, |line| {
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose-install", "line": line }));
+        })
+    })
+    .await
+    .unwrap_or_else(|_| outcome_fail("后台任务异常"));
+    if result.success {
+        ok(compose::compose_available(&state.distro()))
+    } else {
+        err(ApiError::new("COMPOSE_INSTALL_FAILED", "Compose 插件安装失败").with_detail(result.combined()))
+    }
+}
+
 /// compose 项目服务列表。
 #[tauri::command]
 pub async fn compose_ps(file: String, project: String, state: State<'_, AppState>) -> ApiResponse<Vec<compose::ComposeService>> {

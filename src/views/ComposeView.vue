@@ -35,6 +35,34 @@ const servicesLoading = ref(false)
 // 停止/重启确认
 const confirmAction = ref<'' | 'down' | 'restart'>('')
 
+// ==================== Compose 插件自动安装 ====================
+const installing = ref(false)
+const installLog = ref<string[]>([])
+let unlistenInstall: (() => void) | null = null
+
+async function installCompose() {
+  installing.value = true
+  installLog.value = ['开始安装 Compose 插件...']
+  try {
+    const okNow = await call<boolean>('compose_install')
+    installLog.value = [...installLog.value, okNow ? '✓ 安装完成，compose 已可用' : '安装完成，但验证未通过']
+    if (okNow) store.toast('Compose 插件安装完成')
+    await checkCompose()
+  } catch (e) {
+    installLog.value = [...installLog.value, `✗ ${errorText(e)}`]
+    store.toast('Compose 插件安装失败', 'err')
+  } finally { installing.value = false }
+}
+
+onMounted(async () => {
+  const { listen } = await import('@tauri-apps/api/event')
+  unlistenInstall = await listen<{ task: string; line: string }>('task:log', (e) => {
+    if (e.payload.task !== 'compose-install') return
+    installLog.value = [...installLog.value.slice(-200), e.payload.line]
+  })
+})
+onUnmounted(() => unlistenInstall?.())
+
 const projects = computed(() => {
   const map = new Map<string, Container[]>()
   for (const c of containers.value) {
@@ -249,8 +277,16 @@ onMounted(async () => {
     <div class="card" style="margin-top:14px">
       <div class="card-title">Compose 文件操作</div>
       <div v-if="composeAvailable === false" class="error-panel" style="margin-bottom:12px">
-        当前发行版内没有 docker compose 插件。请在发行版内安装：<code class="mono">apt-get install docker-compose-v2</code> 或从 Docker 官方下载 compose 插件。
+        当前发行版内没有 docker compose 插件。可以自动安装（Ubuntu 仓库的 docker-compose-v2，失败自动回退 Docker 官方的 docker-compose-plugin）：
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-sm btn-primary" @click="installCompose" :disabled="installing">
+            <span v-if="installing" class="spinner" /> <AppIcon v-else name="download" :size="13" />
+            {{ installing ? '安装中…' : '自动安装 Compose 插件' }}
+          </button>
+          <button class="btn btn-sm" @click="checkCompose" :disabled="installing"><AppIcon name="refresh" :size="13" /> 重新检测</button>
+        </div>
       </div>
+      <div v-if="installLog.length" class="log-viewer" style="margin-bottom:12px; max-height:180px">{{ installLog.join('\n') }}</div>
       <div class="row" style="flex-wrap:wrap">
         <input v-model="composeFile" class="input mono" style="flex:1; min-width:280px"
                placeholder="发行版内路径，如 /home/user/compose.yaml（~ 可用）" />
