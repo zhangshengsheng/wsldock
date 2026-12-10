@@ -55,6 +55,16 @@ jobs:
           Write-Host "Build version: $version"
 
       # CLI/MCP 二进制：与主应用同源码，随 MSI 一起分发（AI 可通过 MCP 调用全部功能）
+      # 占位文件：tauri build script 会校验 bundle.resources 中 wsldock-cli.exe 存在，
+      # 而该文件又由本步骤的构建产物复制而来，存在循环依赖，故先放空占位再覆盖
+      - name: Prepare CLI resource placeholder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          if (!(Test-Path src-tauri/resources/wsldock-cli.exe)) {
+            [System.IO.File]::WriteAllBytes("$PWD/src-tauri/resources/wsldock-cli.exe", [byte[]]::new(0))
+          }
+
       - name: Build CLI (wsldock-cli)
         run: cargo build --release --bin wsldock-cli
         working-directory: src-tauri
