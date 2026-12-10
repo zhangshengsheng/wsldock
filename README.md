@@ -53,6 +53,33 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 2. **拉取前缀（应用级）**：拉取时自动把镜像名改写为带代理前缀的地址，例如 `nginx:latest` → `docker.m.daocloud.io/library/nginx:latest`。带 registry 的镜像（如 `ghcr.io/...`）不会被改写。
    - 设置页提供实时预览与 `alpine` 拉取测试。
 
+## CLI 与 MCP（供脚本 / AI 调用）
+
+全部功能封装为 33 个工具（CLI 与 MCP 共用同一执行核心 `tools.rs`），随 MSI 附带 `wsldock-cli.exe`。
+
+```bash
+wsldock-cli status                          # 状态
+wsldock-cli ps --all                        # 容器列表
+wsldock-cli tools                           # 列出全部工具
+wsldock-cli call list_networks '{}'         # 直接调用工具
+wsldock-cli mcp                             # 启动 MCP server（stdio JSON-RPC）
+```
+
+AI 接入（MCP 配置）：
+```json
+{ "mcpServers": { "wsldock": { "command": "C:\\Program Files\\wsldock\\wsldock-cli.exe", "args": ["mcp"] } } }
+```
+
+### 测试 / 诊断接口（AI 一键自检）
+
+| 工具 | CLI | 说明 |
+|------|-----|------|
+| `selftest` | `wsldock-cli selftest [--mode write]` | 逐项检查 WSL / 引擎 / 容器 / 镜像 / 网络 / 卷 / 磁盘 / 工具清单，返回结构化 `{summary:{total,passed,failed,all_ok}, checks:[{name,ok,detail,ms}]}`。`mode=write` 附带创建并清理测试网络/卷的往返测试 |
+| `doctor` | `wsldock-cli doctor` | 环境诊断，返回 `{verdict, environment, issues:[{level,code,message,fix}]}`，问题带修复建议（healthy/degraded/unhealthy） |
+| `probe_tool` | `wsldock-cli probe <工具名> '<json参数>'` | 探测单个工具，返回 `{tool,ok,ms,result/error}`，便于 AI 逐个测试（不允许嵌套调用以上三个工具） |
+
+三者均通过 MCP `tools/call` 调用，返回 JSON 文本；`isError` 仅表示工具本身执行异常，自检失败项以 `ok:false` 呈现在报告中。
+
 ## 构建与打包
 
 ```bash

@@ -82,7 +82,11 @@ fn print_help() {
     println!("  vhdx-move <目标目录> [--distro D]");
     println!("  migrate <源> <目标> <tar>  迁移 docker 数据");
     println!("  tools / call <tool> '<json>'   直接调用底层工具");
-    println!("  mcp                        启动 MCP server（AI 接入）");
+    println!("\n测试 / 诊断（供 AI 调用）:");
+    println!("  selftest [--mode read|write]  一键自检，返回结构化 PASS/FAIL 报告");
+    println!("  doctor                        环境诊断，输出问题清单与修复建议");
+    println!("  probe <tool> '<json参数>'     探测单个工具，返回 ok/耗时/结果");
+    println!("\n  mcp                        启动 MCP server（AI 接入）");
     println!("\n全局:  --json  以 JSON 输出（ps/images/networks/volumes/distros/df 等）");
 }
 
@@ -112,6 +116,7 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             "-v" | "--volume" => { i += 1; let arr = j.entry("volumes").or_insert_with(|| serde_json::Value::Array(vec![])); if let serde_json::Value::Array(arr) = arr { arr.push(rest.get(i).ok_or("-v 缺参数")?.clone().into()); } }
             "--name" => { i += 1; j.insert("name".into(), serde_json::Value::String(rest.get(i).ok_or("--name 缺参数")?.clone())); }
             "--restart" => { i += 1; j.insert("restart".into(), serde_json::Value::String(rest.get(i).ok_or("--restart 缺参数")?.clone())); }
+            "--mode" => { i += 1; j.insert("mode".into(), serde_json::Value::String(rest.get(i).ok_or("--mode 缺参数")?.clone())); }
             "--" => { pos.extend(rest[i + 1..].iter().map(|s| s.to_string())); break; }
             other => pos.push(other.to_string()),
         }
@@ -167,6 +172,17 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             j.insert("target".into(), pos[1].clone().into());
             j.insert("tar_path".into(), pos[2].clone().into());
             ("migrate_docker_data", "")
+        }
+        "selftest" => ("selftest", ""),
+        "doctor" => ("doctor", ""),
+        "probe" => {
+            if pos.is_empty() { return Err("probe 需要 <工具名> ['<json参数>']".into()); }
+            j.insert("tool".into(), pos[0].clone().into());
+            if pos.len() >= 2 {
+                let targs: serde_json::Value = serde_json::from_str(&pos[1]).map_err(|e| format!("参数 JSON 解析失败: {}", e))?;
+                j.insert("args".into(), targs);
+            }
+            ("probe_tool", "")
         }
         other => return Err(format!("未知子命令 {}（help 查看用法）", other)),
     };

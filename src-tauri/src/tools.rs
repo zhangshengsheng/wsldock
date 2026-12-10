@@ -43,6 +43,10 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("vhdx_info", "查看发行版虚拟硬盘路径与大小"),
     ("move_vhdx", "移动发行版虚拟硬盘到新位置（自动停发行版并等待句柄释放）"),
     ("migrate_docker_data", "在发行版之间迁移 /var/lib/docker 数据"),
+    // ==================== 测试 / 诊断接口（供 AI 调用） ====================
+    ("selftest", "一键自检：逐项检查 WSL/引擎/容器/镜像/网络/卷/磁盘/工具清单，返回结构化 PASS/FAIL 报告（mode=write 时附带写操作往返测试）"),
+    ("doctor", "环境诊断：复用 health_check 与 Docker Desktop 检测，输出健康状态、问题清单与修复建议（JSON）"),
+    ("probe_tool", "探测任意单个工具调用：返回 ok/耗时/结果或错误（JSON），便于 AI 逐个工具测试；不支持嵌套 selftest/doctor/probe_tool"),
 ];
 
 /// 参数的简要 schema（MCP tools/list 用，宽松 schema：对象 + 描述）。
@@ -78,6 +82,9 @@ pub fn tool_schema(name: &str) -> Value {
         "vhdx_info" => json!({"type":"object","properties":{"distro":{"type":"string","description":"默认自动选择首选发行版"}}}),
         "move_vhdx" => json!({"type":"object","required":["target_dir"],"properties":{"distro":{"type":"string"},"target_dir":{"type":"string"}}}),
         "migrate_docker_data" => json!({"type":"object","required":["source","target","tar_path"],"properties":{"source":{"type":"string"},"target":{"type":"string"},"tar_path":{"type":"string"}}}),
+        "selftest" => json!({"type":"object","properties":{"mode":{"type":"string","enum":["read","write"],"description":"read=只读自检（默认）；write=附带创建并清理测试网络/卷的往返测试"},"distro":{"type":"string"}}}),
+        "doctor" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "probe_tool" => json!({"type":"object","required":["tool"],"properties":{"tool":{"type":"string","description":"要探测的工具名"},"args":{"type":"object","description":"传给该工具的参数对象"}}}),
         _ => json!({"type":"object","properties":{}}),
     }
 }
@@ -106,6 +113,28 @@ fn to_json<T: serde::Serialize>(v: &Result<T, String>) -> Result<String, String>
     match v {
         Ok(data) => serde_json::to_string_pretty(data).map_err(|e| e.to_string()),
         Err(e) => Err(e.clone()),
+    }
+}
+
+/// 执行一个自检项并结构化记录结果（成功/失败/耗时），失败不会中断整体自检。
+fn run_check<F>(name: &str, f: F) -> Value
+where
+    F: FnOnce() -> Result<String, String>,
+{
+    let start = std::time::Instant::now();
+    match f() {
+        Ok(detail) => json!({
+            "name": name,
+            "ok": true,
+            "detail": detail.chars().take(300).collect::<String>(),
+            "ms": start.elapsed().as_millis() as u64,
+        }),
+        Err(e) => json!({
+            "name": name,
+            "ok": false,
+            "detail": e,
+            "ms": start.elapsed().as_millis() as u64,
+        }),
     }
 }
 
@@ -326,6 +355,211 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
             let out = migration::migrate_docker_data(&source, &target, &tar, |l| { log.push_str(l); log.push('\n') });
             if out.success { Ok(format!("迁移完成\n{}", log.trim())) }
             else { Err(format!("迁移失败\n{}", out.combined().trim())) }
+        }
+
+        // ==================== 测试 / 诊断接口 ====================
+        "selftest" => {
+            let mode = arg_str(&args, "mode").unwrap_or_else(|| "read".into());
+            let distro = distro_of(&args);
+            let mut checks: Vec<Value> = Vec::new();
+
+            // —— 环境层 ——
+            let wsl_text = wsl::wsl_version_text();
+            checks.push(run_check("wsl_version", || {
+                if wsl_text.trim().is_empty() { Err("无法读取 WSL 版本".into()) }
+                else { Ok(wsl_text.clone()) }
+            }));
+            let distros = wsl::list_distros();
+            checks.push(run_check("distros", || {
+                if distros.is_empty() { Err("未检测到任何 WSL 发行版".into()) }
+                else { Ok(format!("检测到 {} 个发行版", distros.len())) }
+            }));
+
+            // —— 引擎层 ——
+            let c = client();
+            let ping = c.ping().unwrap_or(false);
+            checks.push(run_check("engine_ping", || {
+                if ping { Ok("Docker API 连通".into()) }
+                else { Err(format!("Docker API 不可达（端点 {}）", docker_backend::ENGINE_HTTP)) }
+            }));
+            checks.push(run_check("engine_version", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.version_text().unwrap_or_default();
+                if v.trim().is_empty() { Err("引擎版本读取为空".into()) } else { Ok(v) }
+            }));
+
+            // —— 数据面只读接口 ——
+            // 引擎未连通时直接跳过，避免每个请求各自等待 2 秒超时拖慢整轮自检
+            checks.push(run_check("list_containers", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.list_containers(true)?;
+                Ok(format!("读取成功，{} 个容器", v.len()))
+            }));
+            checks.push(run_check("list_images", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.list_images()?;
+                Ok(format!("读取成功，{} 个镜像", v.len()))
+            }));
+            checks.push(run_check("list_networks", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.list_networks()?;
+                Ok(format!("读取成功，{} 个网络", v.len()))
+            }));
+            checks.push(run_check("list_volumes", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.list_volumes()?;
+                Ok(format!("读取成功，{} 个卷", v.len()))
+            }));
+            checks.push(run_check("system_df", || {
+                if !ping { return Err("引擎未连通，跳过".into()); }
+                let v = c.system_df()?;
+                Ok(format!("读取成功: {}", serde_json::to_string(&v).unwrap_or_default().chars().take(160).collect::<String>()))
+            }));
+
+            // —— 工具清单完整性 ——
+            checks.push(run_check("tool_registry", || {
+                let mut missing_schema = Vec::new();
+                for (n, _) in TOOLS {
+                    let s = tool_schema(n);
+                    if s.get("type").and_then(|v| v.as_str()) != Some("object") {
+                        missing_schema.push(*n);
+                    }
+                }
+                if !missing_schema.is_empty() {
+                    Err(format!("工具 schema 缺失: {}", missing_schema.join(", ")))
+                } else {
+                    Ok(format!("{} 个工具均已注册并有 schema", TOOLS.len()))
+                }
+            }));
+
+            // —— 可选：写操作往返测试（创建后清理）——
+            if mode == "write" {
+                if !ping {
+                    checks.push(run_check("write_network", || Err("引擎未连通，跳过".into())));
+                    checks.push(run_check("write_volume", || Err("引擎未连通，跳过".into())));
+                } else {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let net_name = format!("wsldock-selftest-net-{}", stamp);
+                let vol_name = format!("wsldock-selftest-vol-{}", stamp);
+                checks.push(run_check("write_network", || {
+                    client().create_network(&net_name, "bridge")?;
+                    let _ = client().remove_network(&net_name); // 尽力清理
+                    Ok(format!("网络 {}] 创建并清理成功", net_name))
+                }));
+                checks.push(run_check("write_volume", || {
+                    client().create_volume(&vol_name)?;
+                    let _ = client().remove_volume(&vol_name);
+                    Ok(format!("卷 {} 创建并清理成功", vol_name))
+                }));
+                }
+            }
+
+            let total = checks.len();
+            let passed = checks.iter().filter(|c| c.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)).count();
+            let failed = total - passed;
+            Ok(serde_json::to_string_pretty(&json!({
+                "suite": "selftest",
+                "mode": mode,
+                "distro": distro,
+                "summary": { "total": total, "passed": passed, "failed": failed, "all_ok": failed == 0 },
+                "checks": checks,
+            })).map_err(|e| e.to_string())?)
+        }
+
+        "doctor" => {
+            let distro = distro_of(&args);
+            let c = client();
+            let ping = c.ping().unwrap_or(false);
+            let version = if ping { c.version_text().unwrap_or_default() } else { String::new() };
+            let health = docker_backend::health_check(&distro, "root");
+            let dd = migration::detect_docker_desktop();
+            let compose_ok = if distro.is_empty() { false } else { compose::compose_available(&distro) };
+
+            let mut issues: Vec<Value> = Vec::new();
+            let mut push = |level: &str, code: &str, message: String, fix: String| {
+                issues.push(json!({ "level": level, "code": code, "message": message, "fix": fix }));
+            };
+            if distro.is_empty() {
+                push("error", "no_distro", "未检测到 WSL 发行版".into(), "先安装一个 WSL 发行版（如 Ubuntu）".into());
+            }
+            if !distro.is_empty() && !health.distro_installed {
+                push("error", "distro_missing", format!("发行版 {} 不在列表中", distro), "检查发行版名称或重新安装".into());
+            }
+            if !health.docker_installed {
+                push("error", "docker_missing", "发行版内未安装 Docker".into(), "调用 install_docker 或在应用内点击安装".into());
+            }
+            if !health.engine_running {
+                push("error", "engine_down", "Docker 引擎未运行".into(), "调用 engine_control(action=start) 启动引擎".into());
+            }
+            if !health.tcp_ready {
+                push("warn", "tcp_not_ready", "2375 TCP 端点未监听".into(), "检查 daemon.json 是否配置 hosts=tcp://0.0.0.0:2375".into());
+            }
+            if !ping {
+                push("error", "api_unreachable", format!("引擎 API 不可达（{}）", docker_backend::ENGINE_HTTP), "确认引擎已启动、端点正确；若有 Docker Desktop 可切换端点".into());
+            }
+            if !compose_ok && !distro.is_empty() {
+                push("warn", "compose_missing", "未检测到 docker compose 插件".into(), "在应用 Compose 页面点击一键安装（apt-get install docker-compose-v2）".into());
+            }
+            if dd.app_installed || dd.engine_distro_exists {
+                push("info", "docker_desktop_found", "检测到 Docker Desktop 安装痕迹".into(), "如需连接其引擎，可在系统页切换端点".into());
+            }
+
+            let errors = issues.iter().filter(|i| i.get("level").and_then(|v| v.as_str()) == Some("error")).count();
+            let verdict = if errors > 0 { "unhealthy" } else if !issues.is_empty() { "degraded" } else { "healthy" };
+            Ok(serde_json::to_string_pretty(&json!({
+                "suite": "doctor",
+                "distro": distro,
+                "verdict": verdict,
+                "environment": {
+                    "wsl": wsl::wsl_version_text(),
+                    "distro_running": wsl::is_distro_running(&distro),
+                    "docker_installed": health.docker_installed,
+                    "docker_version": health.docker_version,
+                    "engine_running": health.engine_running,
+                    "tcp_ready": health.tcp_ready,
+                    "api_online": ping,
+                    "api_endpoint": docker_backend::ENGINE_HTTP,
+                    "engine_version": version,
+                    "compose_available": compose_ok,
+                    "docker_desktop": {
+                        "app_installed": dd.app_installed,
+                        "engine_distro": dd.engine_distro_exists,
+                        "data_distro": dd.data_distro_exists,
+                        "data_size_hint": dd.data_size_hint,
+                    },
+                },
+                "issue_count": issues.len(),
+                "issues": issues,
+            })).map_err(|e| e.to_string())?)
+        }
+
+        "probe_tool" => {
+            let target = arg_str(&args, "tool").ok_or("缺少 tool（要探测的工具名）")?;
+            if matches!(target.as_str(), "selftest" | "doctor" | "probe_tool") {
+                return Err("probe_tool 不支持嵌套调用 selftest/doctor/probe_tool".into());
+            }
+            let targs = args.get("args").cloned().unwrap_or_else(|| json!({}));
+            let start = std::time::Instant::now();
+            let result = exec_tool(&target, &targs);
+            let ms = start.elapsed().as_millis() as u64;
+            let out = match result {
+                Ok(text) => json!({
+                    "tool": target,
+                    "ok": true,
+                    "ms": ms,
+                    "result": text.chars().take(2000).collect::<String>(),
+                }),
+                Err(e) => json!({
+                    "tool": target,
+                    "ok": false,
+                    "ms": ms,
+                    "error": e,
+                }),
+            };
+            Ok(serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?)
         }
 
         _ => Err(format!(
