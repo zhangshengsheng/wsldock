@@ -300,11 +300,58 @@ where
         }
     }
 
-    // 发行版必须停止才能安全移动
+    // 发行版必须停止才能安全移动。
+    // 注意：wsl -t 之后 WSL 服务端释放 vhdx 句柄有 1~3 秒延迟，且任何一次
+    // wsl -d 调用都会把发行版重新拉起——所以除了 terminate，还要轮询等待
+    // 状态变 Stopped，并用「独占打开 vhdx」探测句柄确实已释放。
+    let vhdx_path = vhdx_info(distro).ok().map(|i| i.path);
     if is_distro_running(distro) {
         log("[预检] 发行版正在运行，先停止...");
         let stop = shutdown_distro(distro);
         log(&stop.combined());
+    }
+    let mut stopped = false;
+    for i in 1..=10 {
+        if !is_distro_running(distro) {
+            stopped = true;
+            break;
+        }
+        log(&format!("[预检] 等待发行版停止...（{}s）", i));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    if !stopped {
+        log("[预检] 发行版迟迟未停止，执行 wsl --shutdown 强制停机...");
+        let sd = run_program("wsl.exe", &["--shutdown"]);
+        log(&sd.combined());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    // 探测 vhdx 文件句柄是否已释放：尝试以写模式打开（WSL 持锁时打开会报
+    // ERROR_SHARING_VIOLATION）。最多等 15 秒。
+    if let Some(p) = &vhdx_path {
+        for i in 1..=15 {
+            match std::fs::OpenOptions::new().read(true).write(true).open(p) {
+                Ok(_) => {
+                    log("[预检] vhdx 文件句柄已释放 ✓");
+                    break;
+                }
+                Err(e) if i == 15 => {
+                    return CmdOutcome {
+                        success: false,
+                        code: Some(2),
+                        stdout: String::new(),
+                        stderr: format!(
+                            "虚拟硬盘文件仍被占用（{}）。\n请确认：①本应用其他页面没有正在执行的发行版操作；\
+                             ②没有其他终端在运行 wsl 命令。可手动执行 wsl --shutdown 后等 10 秒再试。",
+                            e
+                        ),
+                    };
+                }
+                Err(_) => {
+                    log(&format!("[预检] vhdx 仍被占用，等待释放...（{}s）", i));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        }
     }
 
     // 目标目录不存在则创建

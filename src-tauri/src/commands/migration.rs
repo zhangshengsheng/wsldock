@@ -3,7 +3,8 @@
 use super::run_blocking;
 use crate::backend::migration;
 use crate::models::{err, ok, ApiError, ApiResponse};
-use tauri::Emitter;
+use crate::state::AppState;
+use tauri::{Emitter, State};
 
 #[tauri::command]
 pub async fn dd_detect() -> ApiResponse<serde_json::Value> {
@@ -138,15 +139,22 @@ pub async fn wsl_vhdx_info(distro: String) -> ApiResponse<crate::backend::wsl::V
 }
 
 /// 移动发行版虚拟硬盘到新位置（wsl --manage <d> --move），带进度事件。
+///
+/// 移动期间进入「维护模式」：健康轮询暂停 wsl -d 探测、keepalive 会话挂起，
+/// 否则轮询会把刚停止的发行版重新拉起，vhdx 再次被锁（ERROR_SHARING_VIOLATION）。
 #[tauri::command]
 pub async fn wsl_move_vhdx(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     distro: String,
     target_dir: String,
 ) -> ApiResponse<serde_json::Value> {
     let app2 = app.clone();
     let d = distro.clone();
     let dir = target_dir.clone();
+    // 进入维护模式：暂停轮询探测与保活会话
+    state.begin_maintenance();
+    state.keepalive_stop();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
             let _ = app2.emit("task:log", serde_json::json!({ "task": "move_vhdx", "line": line }));
@@ -154,6 +162,11 @@ pub async fn wsl_move_vhdx(
         crate::backend::wsl::move_distro_vhdx(&d, &dir, emit)
     })
     .await;
+    // 无论成败都退出维护模式；成功移动后发行版已停止，重新拉起保活会话
+    state.end_maintenance();
+    if result.as_ref().map(|o| o.success).unwrap_or(false) {
+        state.keepalive_start(&distro);
+    }
     match result {
         Ok(out) => {
             let _ = app.emit("task:completed", serde_json::json!({ "task": "move_vhdx", "success": out.success }));

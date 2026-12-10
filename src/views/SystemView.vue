@@ -41,6 +41,34 @@ async function engine(action: string) {
   } catch (e) { log.value += `\n✗ ${(e as Error).message}` }
 }
 
+// ==================== Docker Desktop 引擎连接 ====================
+const ddDetecting = ref(false)
+const dd = ref<any>(null)
+const connecting = ref(false)
+
+async function detectDockerDesktop() {
+  ddDetecting.value = true
+  try { dd.value = await call<any>('docker_desktop_detect') }
+  catch (e) { store.toast((e as Error).message, 'err') }
+  finally { ddDetecting.value = false }
+}
+
+const ddRunning = computed(() => dd.value && (dd.value.pipe_exists || dd.value.dd_process))
+const ddTcpOpen = computed(() => dd.value?.tcp_reachable)
+const connectedToDD = computed(() => dd.value?.current_endpoint && dd.value.current_endpoint !== 'http://127.0.0.1:2375')
+
+async function connectEndpoint(endpoint: string) {
+  connecting.value = true
+  try {
+    const r = await call<any>('engine_set_endpoint', { endpoint })
+    store.toast(`已连接引擎 ${r.version}（${endpoint}）`)
+    dd.value = await call<any>('docker_desktop_detect')
+    await store.refreshHealth()
+  } catch (e) {
+    store.toast((e as Error).message, 'err')
+  } finally { connecting.value = false }
+}
+
 async function doDiagnostics() {
   busy.value = true
   try { diag.value = await call<any>('diagnostics_run') }
@@ -105,7 +133,9 @@ onMounted(load)
         <div class="card-title">Docker Engine</div>
         <div class="small" style="line-height:1.8">
           <div>目标发行版：<strong>{{ store.distro || '未选择' }}</strong></div>
-          <div>API 端点：<code class="mono">http://127.0.0.1:2375</code></div>
+          <div>API 端点：<code class="mono">{{ dd?.current_endpoint || 'http://127.0.0.1:2375' }}</code>
+            <span v-if="connectedToDD" class="badge badge-ok" style="margin-left:6px">Docker Desktop 引擎</span>
+          </div>
           <div>连接状态：<span :class="['badge', store.apiOnline ? 'badge-ok' : 'badge-err']">{{ store.engineStatusText }}</span></div>
           <div v-if="store.health?.docker_version">版本：{{ store.health.docker_version }}</div>
         </div>
@@ -114,7 +144,46 @@ onMounted(load)
           <button class="btn btn-sm" @click="confirmEngine='stop'"><AppIcon name="stop" :size="13" /> 停止</button>
           <button class="btn btn-sm" @click="confirmEngine='restart'">↻ 重启</button>
           <button class="btn btn-sm" @click="engine('configure')">🔧 配置 TCP 端点</button>
+          <button class="btn btn-sm" @click="detectDockerDesktop" :disabled="ddDetecting">
+            {{ ddDetecting ? '检测中...' : '检测 Docker Desktop' }}
+          </button>
           <button v-if="store.opLog" class="btn btn-sm" @click="store.clearOpLog()">清空日志</button>
+        </div>
+
+        <!-- Docker Desktop 引擎连接 -->
+        <div v-if="dd" class="panel" style="margin-top:14px; border:1px solid var(--border); border-radius:8px; padding:12px 14px">
+          <div class="row" style="flex-wrap:wrap; gap:8px">
+            <strong style="font-size:13px">Docker Desktop 引擎</strong>
+            <span :class="['badge', ddRunning ? 'badge-ok' : '']">{{ ddRunning ? '检测到 Docker Desktop 在运行' : '未检测到 Docker Desktop' }}</span>
+            <span v-if="ddRunning" :class="['badge', ddTcpOpen ? 'badge-ok' : 'badge-warn']">
+              {{ ddTcpOpen ? 'TCP 2375 已暴露' : 'TCP 2375 未暴露' }}
+            </span>
+          </div>
+
+          <div v-if="ddTcpOpen" class="small" style="margin-top:10px; line-height:1.7">
+            TCP 端点可达，直接连接即可管理 Docker Desktop 中的容器与镜像：
+            <div class="row" style="margin-top:8px; gap:8px; flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" :disabled="connecting" @click="connectEndpoint('http://127.0.0.1:2375')">
+                {{ connecting ? '重连中...' : '连接 / 重新检测此端点' }}
+              </button>
+            </div>
+            <div class="small" style="margin-top:6px; opacity:.75">
+              两个引擎共用 127.0.0.1:2375：Docker Desktop 运行时此端点归它，退出 Docker Desktop 后自动恢复为 WSL 引擎。连接 Docker Desktop 期间，「启动/停止引擎」等 WSL 操作不适用。
+            </div>
+          </div>
+
+          <div v-else-if="ddRunning" class="small" style="margin-top:10px; line-height:1.8">
+            Docker Desktop 默认不开放 TCP 端点。请在其设置中开启：
+            <ol style="margin:6px 0 0 18px">
+              <li>打开 Docker Desktop → <strong>Settings</strong></li>
+              <li><strong>General</strong> 页 → 勾选 <strong>"Expose daemon on tcp://localhost:2375 without TLS"</strong></li>
+              <li>点击 <strong>Apply &amp; restart</strong>，然后回到这里点「检测 Docker Desktop」</li>
+            </ol>
+          </div>
+
+          <div v-else class="small" style="margin-top:10px">
+            未检测到 Docker Desktop。如已安装，请先启动 Docker Desktop，再点「检测」。
+          </div>
         </div>
         <div v-if="log" class="log-viewer" style="margin-top:14px; max-height:220px">{{ log }}</div>
         <div v-if="diag" class="log-viewer" style="margin-top:12px; max-height:180px">{{ JSON.stringify(diag, null, 2) }}</div>

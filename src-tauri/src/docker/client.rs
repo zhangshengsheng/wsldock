@@ -200,6 +200,22 @@ impl DockerClient {
         }
     }
 
+    /// 获取引擎版本摘要（"29.1.3 (linux)" 形式），端点验证与展示用。
+    pub fn version_text(&self) -> Result<String, String> {
+        let client = self.http()?;
+        let resp = client
+            .get(self.url("/version"))
+            .send()
+            .map_err(|e| format!("{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("引擎返回 {}", resp.status()));
+        }
+        let v = resp.json::<serde_json::Value>().map_err(|e| e.to_string())?;
+        let ver = v.get("Version").and_then(|x| x.as_str()).unwrap_or("?");
+        let os = v.get("Os").and_then(|x| x.as_str()).unwrap_or("?");
+        Ok(format!("{} ({})", ver, os))
+    }
+
     pub fn info(&self) -> Result<EngineInfo, String> {
         let client = self.http()?;
         let resp = client

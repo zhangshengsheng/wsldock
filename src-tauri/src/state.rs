@@ -9,6 +9,13 @@ pub struct AppState {
     pub user: Mutex<String>,
     /// 保活会话：应用运行期间持有一个常驻 WSL 进程，避免 VM 空闲回收
     pub keepalive: Mutex<Option<std::process::Child>>,
+    /// 当前引擎 HTTP 端点。默认 WSL 引擎（127.0.0.1:2375），可切换到
+    /// Docker Desktop 引擎（勾选 Expose daemon 后同为 tcp 端点）。
+    pub endpoint: Mutex<String>,
+    /// 维护模式：移动 vhdx / 迁移数据等需要发行版完全停止的操作期间置 true。
+    /// 健康轮询看到此标志后跳过所有 wsl -d 探测——否则轮询会把刚停止的
+    /// 发行版重新拉起，导致 vhdx 文件被再次锁定（ERROR_SHARING_VIOLATION）。
+    pub maintenance: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -22,7 +29,48 @@ impl AppState {
             distro: Mutex::new(distro),
             user: Mutex::new(user),
             keepalive: Mutex::new(None),
+            endpoint: Mutex::new(crate::backend::docker::ENGINE_HTTP.to_string()),
+            maintenance: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// 验证引擎端点可达并返回版本摘要（阻塞网络请求，放闭包里跑）。
+    pub fn probe_endpoint(endpoint: &str) -> Result<String, String> {
+        let probe = DockerClient::new(endpoint);
+        match probe.ping() {
+            Ok(true) => probe.version_text(),
+            Ok(false) => Err("端点可达但返回异常状态".to_string()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 提交已验证的新端点：重建 client（保留代理前缀配置）并记录地址。
+    pub fn commit_endpoint(&self, endpoint: &str, prefix: &str) {
+        let mut c = self.client.lock().unwrap();
+        *c = DockerClient::new(endpoint).with_prefix(prefix);
+        *self.endpoint.lock().unwrap() = endpoint.trim_end_matches('/').to_string();
+    }
+
+    pub fn endpoint(&self) -> String {
+        self.endpoint.lock().unwrap().clone()
+    }
+
+    /// 进入维护模式：暂停所有会拉起发行版的探测（见 maintenance 字段说明）。
+    pub fn begin_maintenance(&self) {
+        self.maintenance
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 退出维护模式。
+    pub fn end_maintenance(&self) {
+        self.maintenance
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 当前是否处于维护模式。
+    pub fn in_maintenance(&self) -> bool {
+        self.maintenance
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 为指定发行版启动保活会话（会先结束旧的）。

@@ -24,6 +24,8 @@ pub fn run() {
             commands::system::versions_update_wsl,
             commands::system::set_distro,
             commands::system::engine_status,
+            commands::system::docker_desktop_detect,
+            commands::system::engine_set_endpoint,
             commands::system::engine_control,
             commands::system::health_check,
             commands::system::install_docker,
