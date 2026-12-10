@@ -23,14 +23,23 @@ const removeTarget = ref<Container[]>([])
 const killTarget = ref<Container | null>(null)
 const busy = ref(false)
 
-// 行内操作子菜单
+// 行内操作子菜单（Teleport 到 body 固定定位，避免被表格 overflow 裁剪）
 const menuFor = ref('')
-function toggleMenu(id: string) {
-  menuFor.value = menuFor.value === id ? '' : id
+const menuPos = ref({ x: 0, y: 0 })
+function toggleMenu(id: string, evt: Event) {
+  if (menuFor.value === id) { closeMenu(); return }
+  const btn = (evt.currentTarget as HTMLElement).getBoundingClientRect()
+  const menuW = 150, menuH = 330
+  let x = Math.min(btn.right - menuW, window.innerWidth - menuW - 8)
+  if (x < 8) x = 8
+  let y = btn.bottom + 4
+  if (y + menuH > window.innerHeight) y = Math.max(8, btn.top - menuH - 4)
+  menuPos.value = { x, y }
+  menuFor.value = id
 }
 function closeMenu() { menuFor.value = '' }
 function onDocClick(e: MouseEvent) {
-  if (!(e.target as HTMLElement).closest('.action-menu')) closeMenu()
+  if (!(e.target as HTMLElement).closest('.action-menu, .menu-pop')) closeMenu()
 }
 onMounted(() => document.addEventListener('click', onDocClick))
 onUnmounted(() => document.removeEventListener('click', onDocClick))
@@ -450,7 +459,8 @@ async function doKill() {
 
 async function doRemove() {
   try {
-    for (const c of removeTarget.value) await call('docker_remove_container', { id: c.id, force: c.state === 'running' })
+    // restarting（重启循环）与 paused 状态普通删除会被引擎拒绝，必须带 force
+    for (const c of removeTarget.value) await call('docker_remove_container', { id: c.id, force: ['running', 'restarting', 'paused'].includes(c.state) })
     const n = removeTarget.value.length
     toast(`已删除 ${n} 个容器`)
     removeTarget.value = []
@@ -727,8 +737,11 @@ onMounted(async () => {
                 <button v-if="c.state === 'running'" class="btn btn-sm" @click="openDetail(c, 'exec')"><AppIcon name="terminal" :size="13" /> 终端</button>
                 <button class="btn btn-sm" @click="openDetail(c, 'logs')"><AppIcon name="file" :size="13" /> 日志</button>
                 <div class="action-menu">
-                  <button class="btn btn-sm" @click.stop="toggleMenu(c.id)"><AppIcon name="more" :size="13" /></button>
-                  <div v-if="menuFor === c.id" class="menu-pop">
+                  <button class="btn btn-sm" @click.stop="toggleMenu(c.id, $event)"><AppIcon name="more" :size="13" /></button>
+                </div>
+                <!-- 菜单 Teleport 到 body，避免被表格 overflow 裁剪遮挡 -->
+                <Teleport to="body">
+                  <div v-if="menuFor === c.id" class="menu-pop" :style="{ left: menuPos.x + 'px', top: menuPos.y + 'px' }">
                     <button class="menu-item" @click="openDetail(c)"><AppIcon name="file" :size="13" /> 详情</button>
                     <button class="menu-item" @click="act(c,'restart')"><AppIcon name="restart" :size="13" /> 重启</button>
                     <button v-if="c.state === 'running'" class="menu-item" @click="act(c,'pause')"><AppIcon name="pause" :size="13" /> 暂停</button>
@@ -741,7 +754,7 @@ onMounted(async () => {
                     <button class="menu-item menu-danger" @click="closeMenu(); killTarget=c"><AppIcon name="kill" :size="13" /> 强制关闭</button>
                     <button class="menu-item menu-danger" @click="closeMenu(); removeTarget=[c]"><AppIcon name="trash" :size="13" /> 删除</button>
                   </div>
-                </div>
+                </Teleport>
               </div>
             </td>
           </tr>
@@ -1077,11 +1090,9 @@ onMounted(async () => {
 <style scoped>
 .action-menu { position: relative; display: inline-block; }
 .menu-pop {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 30;
-  min-width: 130px;
+  position: fixed;
+  z-index: 1000;
+  min-width: 150px;
   background: var(--bg-1, #fff);
   border: 1px solid var(--border);
   border-radius: 8px;

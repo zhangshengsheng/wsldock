@@ -107,6 +107,11 @@ const templates: Template[] = [
     image: 'traefik/whoami',
     prefill: { name: 'whoami', ports: [{ host: '8123', container: '80/tcp' }] },
   },
+  {
+    key: 'alpine', name: 'Alpine 工具箱', desc: '轻量 Linux 环境（保持运行，可开终端）', icon: '⛰',
+    image: 'alpine:latest',
+    prefill: { name: 'alpine', cmdText: 'sleep infinity', restart_policy: 'unless-stopped' },
+  },
 ]
 
 const runOpen = ref(false)
