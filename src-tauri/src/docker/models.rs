@@ -1,8 +1,8 @@
 //! Docker Engine API 的数据模型（只定义 UI 需要的字段）
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Container {
     #[serde(rename = "Id", default)]
     pub id: String,
@@ -26,7 +26,7 @@ pub struct Container {
     pub labels: std::collections::HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Port {
     #[serde(rename = "IP", default)]
     pub ip: String,
@@ -73,7 +73,7 @@ impl Container {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Image {
     #[serde(rename = "Id", default)]
     pub id: String,
@@ -104,7 +104,7 @@ impl Image {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Network {
     #[serde(rename = "Id", default)]
     pub id: String,
@@ -116,7 +116,7 @@ pub struct Network {
     pub scope: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Volume {
     #[serde(rename = "Name", default)]
     pub name: String,
@@ -126,7 +126,7 @@ pub struct Volume {
     pub mountpoint: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct EngineInfo {
     #[serde(rename = "ServerVersion", default)]
     pub server_version: String,
@@ -148,7 +148,7 @@ pub struct EngineInfo {
     pub images: u32,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct PullProgress {
     #[serde(rename = "status", default)]
     pub status: String,
@@ -158,7 +158,7 @@ pub struct PullProgress {
     pub error: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ProgressDetail {
     #[serde(rename = "current", default)]
     pub current: u64,

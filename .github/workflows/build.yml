@@ -54,6 +54,17 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Build version: $version"
 
+      # CLI/MCP 二进制：与主应用同源码，随 MSI 一起分发（AI 可通过 MCP 调用全部功能）
+      - name: Build CLI (wsldock-cli)
+        run: cargo build --release --bin wsldock-cli
+        working-directory: src-tauri
+
+      - name: Stage CLI for bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          Copy-Item src-tauri/target/release/wsldock-cli.exe src-tauri/resources/wsldock-cli.exe
+
       - name: Build Tauri app (MSI bundle)
         run: npx tauri build --config build.version.json
 
@@ -63,6 +74,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item src-tauri/target/release/bundle/msi/*.msi dist/
           Copy-Item src-tauri/target/release/wsldock.exe dist/
+          Copy-Item src-tauri/target/release/wsldock-cli.exe dist/
           Get-ChildItem dist
 
       - name: Upload build artifacts

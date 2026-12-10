@@ -1,8 +1,9 @@
-mod backend;
-mod commands;
-mod docker;
-mod models;
-mod state;
+pub mod backend;
+pub mod commands;
+pub mod docker;
+pub mod models;
+pub mod state;
+pub mod tools;
 
 use state::AppState;
 

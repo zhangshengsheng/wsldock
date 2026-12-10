@@ -42,6 +42,9 @@
           "zh-CN"
         ]
       }
+    },
+    "resources": {
+      "resources/wsldock-cli.exe": "wsldock-cli.exe"
     }
   }
 }

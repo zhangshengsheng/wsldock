@@ -32,3 +32,4 @@ legacy-egui-Cargo.toml
 Thumbs.db
 desktop.ini
 build.version.json
+src-tauri/resources/wsldock-cli.exe
