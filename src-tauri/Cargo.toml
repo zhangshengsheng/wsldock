@@ -4,6 +4,7 @@ version = "0.2.1"
 description = "Windows + WSL2 Docker Desktop manager (Tauri 2 + Vue 3)"
 authors = ["wsldock"]
 edition = "2021"
+default-run = "wsldock"
 
 [lib]
 name = "wsldock_lib"
