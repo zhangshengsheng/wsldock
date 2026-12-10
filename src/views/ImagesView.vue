@@ -289,6 +289,40 @@ async function updateImage(i: ImageInfo) {
   finally { updating.value[i.id] = false }
 }
 
+// ==================== Trivy 漏洞扫描（参考 Arcane：aquasec/trivy 容器扫描） ====================
+interface Vuln {
+  VulnerabilityID: string
+  PkgName: string
+  InstalledVersion: string
+  FixedVersion: string
+  Severity: string
+  Title?: string
+  Target?: string
+}
+interface ScanResult { image: string; total: number; counts: Record<string, number>; vulns: Vuln[]; exit_code: number }
+const scanOpen = ref(false)
+const scanBusy = ref(false)
+const scanTarget = ref('')
+const scanResult = ref<ScanResult | null>(null)
+const scanErr = ref('')
+
+async function openScan(i: ImageInfo) {
+  scanTarget.value = i.name || i.id
+  scanOpen.value = true
+  scanErr.value = ''
+  scanResult.value = null
+  scanBusy.value = true
+  try { scanResult.value = await call<ScanResult>('docker_scan_image', { image: scanTarget.value }) }
+  catch (e) { scanErr.value = errorText(e) }
+  finally { scanBusy.value = false }
+}
+
+const SEV_BADGE: Record<string, string> = { CRITICAL: 'badge-err', HIGH: 'badge-warn', MEDIUM: 'badge-info', LOW: 'badge-ok', UNKNOWN: '', MISCONFIG: 'badge-info' }
+const scanCounts = computed(() => {
+  const c = scanResult.value?.counts || {}
+  return ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN', 'MISCONFIG'].filter(k => c[k]).map(k => [k, c[k]] as const)
+})
+
 // 引擎上线后自动补拉，避免用户看到错误面板后还得手动重试
 watch(() => store.apiOnline, (online) => { if (online && !images.value.length) load() })
 onMounted(async () => {
@@ -373,6 +407,7 @@ onMounted(async () => {
                   <AppIcon name="search" :size="12" /> 检查
                 </button>
                 <button class="btn btn-sm" @click="showDetail(i)"><AppIcon name="file" :size="12" /> 详情</button>
+                <button class="btn btn-sm" @click="openScan(i)" :disabled="scanBusy"><AppIcon name="search" :size="12" /> 扫描</button>
                 <button class="btn btn-sm" @click="openPush(i)"><AppIcon name="export" :size="12" /> 推送</button>
                 <button class="btn btn-sm" @click="exportImage(i)" :disabled="busy"><AppIcon name="export" :size="12" /> 导出</button>
                 <button class="btn btn-sm btn-danger" @click="removeTarget=i"><AppIcon name="trash" :size="12" /> 删除</button>
@@ -497,6 +532,48 @@ onMounted(async () => {
             <span v-if="buildBusy" class="spinner" /> 开始构建
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- Trivy 漏洞扫描弹窗 -->
+    <div v-if="scanOpen" class="overlay" @click.self="scanOpen=false">
+      <div class="modal" style="width:min(820px,94vw); max-height:90vh; overflow-y:auto">
+        <div class="row">
+          <h3>漏洞扫描（Trivy）</h3>
+          <div class="spacer" />
+          <button class="btn btn-sm" @click="scanOpen=false">关闭</button>
+        </div>
+        <div class="small muted mono" style="margin-top:-6px">{{ scanTarget }}</div>
+
+        <div v-if="scanBusy" class="card" style="margin-top:14px">
+          <div class="row"><span class="spinner" /> 扫描中…首次扫描需拉取 trivy 镜像并下载漏洞库，可能耗时数分钟</div>
+        </div>
+        <div v-else-if="scanErr" class="error-panel" style="margin-top:14px">{{ scanErr }}</div>
+        <template v-else-if="scanResult">
+          <div class="row" style="gap:10px; margin-top:14px; flex-wrap:wrap">
+            <span class="badge" :class="scanResult.total ? 'badge-warn' : 'badge-ok'">
+              {{ scanResult.total ? `共 ${scanResult.total} 个漏洞` : '未发现已知漏洞' }}
+            </span>
+            <span v-for="[sev, n] in scanCounts" :key="sev" class="badge small" :class="SEV_BADGE[sev] || ''">
+              {{ sev }}: {{ n }}
+            </span>
+          </div>
+          <div v-if="scanResult.vulns.length" class="card" style="margin-top:12px; max-height:46vh; overflow-y:auto; padding:0">
+            <table class="table">
+              <thead><tr><th>漏洞 ID</th><th>级别</th><th>软件包</th><th>当前 → 修复</th><th>说明</th></tr></thead>
+              <tbody>
+                <tr v-for="v in scanResult.vulns" :key="v.VulnerabilityID + v.PkgName">
+                  <td class="mono small">{{ v.VulnerabilityID }}</td>
+                  <td><span class="badge small" :class="SEV_BADGE[v.Severity] || ''">{{ v.Severity }}</span></td>
+                  <td class="mono small">{{ v.PkgName }}</td>
+                  <td class="mono small">{{ v.InstalledVersion }} → {{ v.FixedVersion || '—' }}</td>
+                  <td class="small muted">{{ v.Title || '' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="small muted" style="margin-top:8px">明细最多显示 200 条；修复建议：拉取更新后的镜像并重建容器（镜像行的「更新」按钮）</div>
+        </template>
       </div>
     </div>
 

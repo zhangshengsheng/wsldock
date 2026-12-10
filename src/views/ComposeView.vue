@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { call, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { parseDockerRun } from '@/services/dockerRunParser'
 import type { Container } from '@/types'
+// CodeMirror 6 编辑器（Portainer/Arcane/Dockge/Dozzle 的共同选择）
+import { EditorView, basicSetup } from 'codemirror'
+import { yaml } from '@codemirror/lang-yaml'
+import { oneDark } from '@codemirror/theme-one-dark'
 
 const store = useAppStore()
 
@@ -146,6 +150,59 @@ function useRunYamlAsNewFile() {
   store.toast('已填入编辑器，保存后即可 compose up')
 }
 
+// ==================== CodeMirror 6 编辑器 ====================
+const cmEl = ref<HTMLDivElement | null>(null)
+let cmView: EditorView | null = null
+let cmSyncing = false
+
+function mountEditor(initial: string) {
+  unmountEditor()
+  if (!cmEl.value) return
+  cmView = new EditorView({
+    doc: initial,
+    parent: cmEl.value,
+    extensions: [
+      basicSetup,
+      yaml(),
+      store.dark ? oneDark : [],
+      EditorView.lineWrapping,
+      EditorView.theme({
+        '&': { fontSize: '12.5px' },
+        '.cm-gutters': { backgroundColor: 'transparent', border: 'none' },
+      }),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged && !cmSyncing) editorContent.value = u.state.doc.toString()
+      }),
+    ],
+  })
+}
+
+function unmountEditor() {
+  cmView?.destroy()
+  cmView = null
+}
+
+/** 外部程序化修改内容时同步进 CM（如「填入编辑器」） */
+watch(editorContent, (v) => {
+  if (cmView && cmView.state.doc.toString() !== v) {
+    cmSyncing = true
+    cmView.dispatch({ changes: { from: 0, to: cmView.state.doc.length, insert: v } })
+    cmSyncing = false
+  }
+})
+
+watch(editing, (on) => {
+  if (on) nextTick(() => mountEditor(editorContent.value))
+  else unmountEditor()
+})
+
+// 主题切换时重建编辑器（oneDark ↔ 默认亮色）
+watch(() => store.dark, () => {
+  if (editing.value) nextTick(() => mountEditor(editorContent.value))
+})
+
+onUnmounted(unmountEditor)
+
 async function copyRunYaml() {
   await navigator.clipboard.writeText(runYaml.value)
   store.toast('已复制到剪贴板')
@@ -223,8 +280,7 @@ onMounted(async () => {
           </button>
           <button class="btn btn-sm" @click="editing=false">关闭编辑</button>
         </div>
-        <textarea v-model="editorContent" class="input mono" spellcheck="false"
-                  style="margin-top:10px; width:100%; min-height:280px; font-size:12.5px; line-height:1.5; resize:vertical" />
+        <div ref="cmEl" class="cm-host" style="margin-top:10px" />
         <div v-if="editorErr" class="error-panel" style="margin-top:10px">{{ editorErr }}</div>
         <div class="row" style="margin-top:12px; flex-wrap:wrap">
           <button class="btn btn-sm btn-primary" @click="composeOp('up')" :disabled="opRunning || !composeAvailable"><AppIcon name="play" :size="13" /> Up（启动/重建）</button>
@@ -268,3 +324,15 @@ onMounted(async () => {
     />
   </div>
 </template>
+
+<style scoped>
+.cm-host {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  min-height: 280px;
+  background: var(--bg-2, rgba(127, 127, 127, 0.05));
+}
+.cm-host :deep(.cm-editor) { min-height: 280px; max-height: 56vh; }
+.cm-host :deep(.cm-editor.cm-focused) { outline: none; }
+</style>

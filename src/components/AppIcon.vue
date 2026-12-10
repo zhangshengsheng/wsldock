@@ -42,6 +42,7 @@ const ICONS: Record<string, string> = {
     '<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   logo:
     '<path d="M12 2.5 3.5 7.2v9.6L12 21.5l8.5-4.7V7.2Z"/><path d="M7.5 10.5h9M7.5 13.8h5.5"/>',
   // 动作（借鉴 Dozzle：每个动作一个图标，全站统一）

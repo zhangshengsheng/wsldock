@@ -180,6 +180,78 @@ pub async fn docker_recreate_container(id: String, state: State<'_, AppState>) -
     }
 }
 
+/// Trivy 漏洞扫描：用 aquasec/trivy 容器扫描镜像（首次自动拉取 trivy + 下载漏洞库，耗时可到数分钟）。
+#[tauri::command]
+pub async fn docker_scan_image(image: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let result = tauri::async_runtime::spawn_blocking(move || client.image_scan_vulnerabilities(&image))
+        .await
+        .map_err(|e| format!("扫描任务失败: {}", e));
+    match result {
+        Ok(Ok(v)) => ok(v),
+        Ok(Err(e)) => err(ApiError::new("SCAN_FAILED", "漏洞扫描失败").with_detail(e).retryable(true)),
+        Err(e) => err(ApiError::new("SCAN_FAILED", "漏洞扫描失败").with_detail(e).retryable(true)),
+    }
+}
+
+/// 列出容器内目录条目（exec ls -la）。
+#[tauri::command]
+pub async fn docker_fs_list(id: String, path: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let path_clone = path.clone();
+    match run_blocking(move || client.container_fs_list(&id, &path_clone)).await {
+        Ok(entries) => ok(serde_json::json!({ "path": path, "entries": entries })),
+        Err(e) => err(ApiError::new("FS_LIST_FAILED", "读取目录失败").with_detail(e).retryable(true)),
+    }
+}
+
+/// 下载容器内文件到 Windows 本地路径。
+#[tauri::command]
+pub async fn docker_fs_download(id: String, path: String, dest: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let dest_clone = dest.clone();
+    let result = run_blocking(move || {
+        let data = client.container_fs_read(&id, &path)?;
+        std::fs::write(&dest_clone, &data).map_err(|e| format!("写入本地文件失败: {}", e))?;
+        Ok::<usize, String>(data.len())
+    })
+    .await;
+    match result {
+        Ok(bytes) => ok(serde_json::json!({ "dest": dest, "bytes": bytes })),
+        Err(e) => err(ApiError::new("FS_DOWNLOAD_FAILED", "下载文件失败").with_detail(e).retryable(false)),
+    }
+}
+
+/// 上传 Windows 本地文件到容器目录（PUT archive，tar 打包单文件）。
+#[tauri::command]
+pub async fn docker_fs_upload(id: String, dir: String, src: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let client = state.client();
+    let result = run_blocking(move || {
+        let data = std::fs::read(&src).map_err(|e| format!("读取本地文件失败: {}", e))?;
+        let filename = std::path::Path::new(&src)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        client.container_fs_write(&id, &dir, &filename, &data)?;
+        Ok::<usize, String>(data.len())
+    })
+    .await;
+    match result {
+        Ok(bytes) => ok(serde_json::json!({ "bytes": bytes })),
+        Err(e) => err(ApiError::new("FS_UPLOAD_FAILED", "上传文件失败").with_detail(e).retryable(false)),
+    }
+}
+
+/// 删除容器内文件/目录（exec rm -rf）。
+#[tauri::command]
+pub async fn docker_fs_delete(id: String, path: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let client = state.client();
+    match run_blocking(move || client.container_fs_delete(&id, &path)).await {
+        Ok(()) => ok(()),
+        Err(e) => err(ApiError::new("FS_DELETE_FAILED", "删除失败").with_detail(e).retryable(false)),
+    }
+}
+
 /// 检测镜像在 registry 上是否有新版本（digest 对比，支持 Docker Hub / ghcr.io）。
 #[tauri::command]
 pub async fn docker_check_update(image: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {

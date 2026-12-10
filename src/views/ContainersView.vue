@@ -9,7 +9,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import type { RunPrefill } from '@/components/RunContainerDialog.vue'
 import type { Container, ContainerDetail, TopInfo } from '@/types'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
 
 const store = useAppStore()
 const route = useRoute()
@@ -118,9 +118,9 @@ async function doCommit() {
   finally { commitBusy.value = false }
 }
 
-// ==================== 详情弹窗：基本信息 / 进程 / 日志 / 终端 ====================
+// ==================== 详情弹窗：基本信息 / 进程 / 日志 / 终端 / 文件 ====================
 const detailOpen = ref(false)
-const detailTab = ref<'info' | 'top' | 'logs' | 'exec'>('info')
+const detailTab = ref<'info' | 'top' | 'logs' | 'exec' | 'files'>('info')
 const detail = ref<ContainerDetail | null>(null)
 const detailLoading = ref(false)
 const detailErr = ref('')
@@ -235,7 +235,8 @@ async function loadLogs() {
   finally { logLoading.value = false }
 }
 
-function switchTab(tab: 'info' | 'top' | 'logs' | 'exec') {
+function switchTab(tab: 'info' | 'top' | 'logs' | 'exec' | 'files') {
+  if (tab === 'files') loadFs()
   detailTab.value = tab
   if (tab === 'top') loadTop()
   if (tab === 'logs') loadLogs()
@@ -572,6 +573,88 @@ async function refreshDetail() {
   if (detailTab.value === 'logs') loadLogs()
 }
 
+// ==================== 容器内文件浏览（参考 Portainer：exec ls + archive API） ====================
+interface FsEntry { name: string; is_dir: boolean; size: number; mode: string; mtime: string }
+const fsPath = ref('/')
+const fsEntries = ref<FsEntry[]>([])
+const fsLoading = ref(false)
+const fsErr = ref('')
+const fsBusy = ref(false)
+const fsDeleteTarget = ref<FsEntry | null>(null)
+
+function fsJoin(name: string) {
+  const base = fsPath.value.replace(/\/+$/, '')
+  return `${base}/${name}`
+}
+
+async function loadFs(path?: string) {
+  if (!detail.value) return
+  if (path !== undefined) fsPath.value = path
+  fsLoading.value = true
+  fsErr.value = ''
+  try {
+    const r = await call<{ path: string; entries: FsEntry[] }>('docker_fs_list', { id: detail.value.id, path: fsPath.value })
+    fsEntries.value = r.entries
+  } catch (e) {
+    fsErr.value = errorText(e)
+    fsEntries.value = []
+  } finally { fsLoading.value = false }
+}
+
+/** 面包屑分段 */
+const fsCrumbs = computed(() => {
+  const parts = fsPath.value.split('/').filter(Boolean)
+  return [{ name: '/', path: '/' }].concat(parts.map((p, i) => ({
+    name: p,
+    path: '/' + parts.slice(0, i + 1).join('/'),
+  })))
+})
+
+async function downloadFile(f: FsEntry) {
+  if (!detail.value) return
+  const path = await saveDialog({ title: '保存文件', defaultPath: f.name })
+  if (!path) return
+  fsBusy.value = true
+  try {
+    const r = await call<{ dest: string; bytes: number }>('docker_fs_download', { id: detail.value.id, path: fsJoin(f.name), dest: path })
+    toast(`已下载 ${f.name}（${(r.bytes / 1024).toFixed(1)} KB）`)
+  } catch (e) { toast(errorText(e), 'err') }
+  finally { fsBusy.value = false }
+}
+
+async function uploadFile() {
+  if (!detail.value) return
+  const src = await openDialog({ title: '选择要上传的文件', multiple: false })
+  if (!src || Array.isArray(src)) return
+  fsBusy.value = true
+  try {
+    const r = await call<{ bytes: number }>('docker_fs_upload', { id: detail.value.id, dir: fsPath.value, src })
+    toast(`已上传到 ${fsPath.value}（${(r.bytes / 1024).toFixed(1)} KB）`)
+    await loadFs()
+  } catch (e) { toast(errorText(e), 'err') }
+  finally { fsBusy.value = false }
+}
+
+async function doFsDelete() {
+  if (!detail.value || !fsDeleteTarget.value) return
+  const f = fsDeleteTarget.value
+  fsDeleteTarget.value = null
+  fsBusy.value = true
+  try {
+    await call('docker_fs_delete', { id: detail.value.id, path: fsJoin(f.name) })
+    toast(`已删除 ${f.name}`)
+    await loadFs()
+  } catch (e) { toast(errorText(e), 'err') }
+  finally { fsBusy.value = false }
+}
+
+function fmtFsSize(n: number) {
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB'
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB'
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB'
+  return n + ' B'
+}
+
 watch(() => store.apiOnline, (online) => { if (online && !all.value.length) load() })
 onMounted(async () => {
   await load()
@@ -687,6 +770,7 @@ onMounted(async () => {
           <button :class="['tab', detailTab==='top' && 'tab-active']" @click="switchTab('top')">进程</button>
           <button :class="['tab', detailTab==='logs' && 'tab-active']" @click="switchTab('logs')">日志</button>
           <button :class="['tab', detailTab==='exec' && 'tab-active']" @click="switchTab('exec')">终端</button>
+          <button :class="['tab', detailTab==='files' && 'tab-active']" @click="switchTab('files')">文件</button>
         </div>
 
         <div v-if="detailLoading" class="row" style="margin:20px 0"><span class="spinner"/> 加载详情...</div>
@@ -859,6 +943,55 @@ onMounted(async () => {
             </div>
           </template>
         </div>
+
+        <!-- 文件浏览（exec ls + archive API，参考 Portainer） -->
+        <div v-else-if="detailTab==='files'" class="detail-body">
+          <div class="row" style="margin-bottom:10px; flex-wrap:wrap">
+            <div class="row" style="gap:2px; flex-wrap:wrap">
+              <template v-for="(c, i) in fsCrumbs" :key="c.path">
+                <span v-if="i" class="muted small">/</span>
+                <a class="link small" @click="loadFs(c.path)">{{ c.name }}</a>
+              </template>
+            </div>
+            <input
+              :value="fsPath"
+              class="input mono"
+              style="max-width:280px"
+              placeholder="输入绝对路径回车跳转"
+              @keydown.enter="loadFs(($event.target as HTMLInputElement).value)"
+            />
+            <div class="spacer" />
+            <button class="btn btn-sm" @click="uploadFile" :disabled="fsBusy"><AppIcon name="export" :size="13" /> 上传</button>
+            <button class="btn btn-sm" @click="loadFs()" :disabled="fsLoading"><AppIcon name="refresh" :size="13" /> 刷新</button>
+          </div>
+          <div v-if="fsLoading" class="row" style="margin:16px 0"><span class="spinner"/> 读取目录...</div>
+          <div v-else-if="fsErr" class="error-panel">{{ fsErr }}</div>
+          <div v-else-if="!fsEntries.length" class="empty" style="padding:26px"><div class="small muted">目录为空</div></div>
+          <div v-else class="card" style="padding:0; max-height:48vh; overflow-y:auto">
+            <table class="table">
+              <thead><tr><th style="width:44px"></th><th>名称</th><th style="width:110px">大小</th><th style="width:150px">修改时间</th><th style="width:110px">权限</th><th style="width:150px">操作</th></tr></thead>
+              <tbody>
+                <tr v-for="f in fsEntries" :key="f.name">
+                  <td><AppIcon :name="f.is_dir ? 'workspace' : 'file'" :size="14" /></td>
+                  <td>
+                    <a v-if="f.is_dir" class="link" @click="loadFs(fsJoin(f.name))">{{ f.name }}</a>
+                    <span v-else class="mono small">{{ f.name }}</span>
+                  </td>
+                  <td class="small muted">{{ f.is_dir ? '—' : fmtFsSize(f.size) }}</td>
+                  <td class="small muted">{{ f.mtime }}</td>
+                  <td class="mono small muted">{{ f.mode }}</td>
+                  <td>
+                    <div class="row" style="gap:6px">
+                      <button v-if="!f.is_dir" class="btn btn-sm" @click="downloadFile(f)" :disabled="fsBusy"><AppIcon name="download" :size="12" /> 下载</button>
+                      <button class="btn btn-sm btn-danger" @click="fsDeleteTarget=f" :disabled="fsBusy"><AppIcon name="trash" :size="12" /> 删除</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="small muted" style="margin-top:8px">通过 exec ls 读取目录；下载/上传走 Docker archive API。无 shell 的容器（如 scratch 镜像）无法浏览</div>
+        </div>
       </div>
     </div>
 
@@ -878,6 +1011,13 @@ onMounted(async () => {
       :message="`即将向容器「${killTarget?.name}」发送 SIGKILL。\n进程不会执行优雅退出，可能丢失未保存的数据。确定继续吗？`"
       confirm-text="强制关闭" danger
       @confirm="doKill" @cancel="killTarget=null"
+    />
+    <ConfirmDialog
+      :open="fsDeleteTarget !== null"
+      title="确认删除容器内文件"
+      :message="`即将删除容器「${detail?.name}」内的 ${fsDeleteTarget?.is_dir ? '目录' : '文件'}「${fsDeleteTarget?.name}」。\n目录删除为递归删除（rm -rf），此操作不可撤销。`"
+      confirm-text="确认删除" danger
+      @confirm="doFsDelete" @cancel="fsDeleteTarget=null"
     />
     <ConfirmDialog
       :open="removeTarget.length>0"

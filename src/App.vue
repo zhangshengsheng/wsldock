@@ -15,7 +15,7 @@ const route = useRoute()
 const store = useAppStore()
 
 const navGroups = [
-  { label: '工作区', icon: 'workspace', items: ['dashboard', 'containers', 'compose', 'images', 'templates', 'networks', 'volumes'] },
+  { label: '工作区', icon: 'workspace', items: ['dashboard', 'containers', 'logs', 'compose', 'images', 'templates', 'networks', 'volumes'] },
   { label: '系统', icon: 'system', items: ['system', 'migration', 'settings'] },
 ]
 

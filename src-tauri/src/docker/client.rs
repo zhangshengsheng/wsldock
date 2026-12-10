@@ -1290,6 +1290,204 @@ impl DockerClient {
         }))
     }
 
+    /// 用 aquasec/trivy 容器扫描本地镜像漏洞（参考 Arcane 的 Trivy 集成）：
+    /// 首次使用自动拉取 trivy 镜像，扫描在容器内完成（挂载 docker.sock），免宿主安装。
+    /// 首次扫描 trivy 需联网下载漏洞库（ghcr.io），可能耗时数分钟。
+    pub fn image_scan_vulnerabilities(&self, image: &str) -> Result<serde_json::Value, String> {
+        let image = image.trim().to_string();
+        if image.is_empty() {
+            return Err("镜像名为空".to_string());
+        }
+        let client = self.http_with_timeout(Duration::from_secs(1800))?;
+
+        // 1) 确保 trivy 镜像存在（pull_image 自带 15 分钟超时与代理前缀）
+        let trivy = "aquasec/trivy:latest";
+        let probe = client
+            .get(self.url(&format!("/images/{}/json", trivy)))
+            .send()
+            .map_err(|e| e.to_string())?;
+        if !probe.status().is_success() {
+            self.pull_image(trivy)?;
+        }
+
+        // 2) 创建一次性扫描容器
+        let body = serde_json::json!({
+            "Image": trivy,
+            "Cmd": ["image", "--format", "json", "--quiet", "--timeout", "30m", image],
+            "HostConfig": {
+                "AutoRemove": false,
+                "Binds": ["/var/run/docker.sock:/var/run/docker.sock"],
+            },
+            "Labels": { "wsldock.managed": "1" },
+        });
+        let resp = client
+            .post(self.url("/containers/create?name=wsldock-trivy-scan"))
+            .json(&body)
+            .send()
+            .map_err(|e| format!("创建扫描容器失败: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(extract_engine_error(&text));
+        }
+        let cid = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("Id").and_then(|x| x.as_str()).map(String::from))
+            .ok_or_else(|| "引擎未返回扫描容器 ID".to_string())?;
+
+        // 3) 启动并等待结束（wait 阻塞到容器退出，client 超时 30 分钟）
+        client
+            .post(self.url(&format!("/containers/{}/start", urlencode(&cid))))
+            .send()
+            .map_err(|e| format!("启动扫描容器失败: {}", e))?;
+        let wait = client
+            .post(self.url(&format!("/containers/{}/wait", urlencode(&cid))))
+            .send()
+            .map_err(|e| format!("等待扫描完成失败: {}", e))?;
+        let code = wait
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|v| v.get("StatusCode").and_then(|x| x.as_i64()))
+            .unwrap_or(0);
+
+        // 4) 读取输出并清理扫描容器
+        let resp = client
+            .get(self.url(&format!(
+                "/containers/{}/logs?stdout=1&stderr=1&tail=-1",
+                urlencode(&cid)
+            )))
+            .send()
+            .map_err(|e| e.to_string())?;
+        let bytes = resp.bytes().map_err(|e| e.to_string())?;
+        let output = clean_docker_log(&bytes);
+        let _ = client
+            .delete(self.url(&format!("/containers/{}?force=1", urlencode(&cid))))
+            .send();
+
+        if code != 0 && output.trim().is_empty() {
+            return Err(format!("trivy 退出码 {}，未产生输出", code));
+        }
+
+        // 5) 解析结果：Results[].Vulnerabilities 按严重级别计数，明细截断到 200 条
+        let v: serde_json::Value = serde_json::from_str(output.trim()).map_err(|e| {
+            let head: String = output.trim().chars().take(300).collect();
+            format!("解析 trivy 输出失败: {}（输出开头：{}）", e, head)
+        })?;
+        let mut counts = std::collections::BTreeMap::<String, u64>::new();
+        let mut total = 0u64;
+        let mut vulns: Vec<serde_json::Value> = Vec::new();
+        if let Some(results) = v.get("Results").and_then(|x| x.as_array()) {
+            for r in results {
+                let target = r.get("Target").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if let Some(list) = r.get("Vulnerabilities").and_then(|x| x.as_array()) {
+                    for vuln in list {
+                        let sev = vuln.get("Severity").and_then(|x| x.as_str()).unwrap_or("UNKNOWN").to_string();
+                        *counts.entry(sev).or_insert(0) += 1;
+                        total += 1;
+                        if vulns.len() < 200 {
+                            let mut item = vuln.clone();
+                            item["Target"] = serde_json::Value::String(target.clone());
+                            vulns.push(item);
+                        }
+                    }
+                }
+                // 配置错误（misconfig）也计入提示
+                if let Some(list) = r.get("Misconfigurations").and_then(|x| x.as_array()) {
+                    *counts.entry("MISCONFIG".to_string()).or_insert(0) += list.len() as u64;
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "image": image,
+            "total": total,
+            "counts": counts,
+            "vulns": vulns,
+            "exit_code": code,
+        }))
+    }
+
+    /// 列出容器内目录条目（exec ls -la，参考 Portainer 文件浏览）。
+    pub fn container_fs_list(&self, id: &str, path: &str) -> Result<Vec<FsEntry>, String> {
+        let out = self.exec_in_container(
+            id,
+            vec!["ls".into(), "-la".into(), path.into()],
+            None,
+            None,
+        )?;
+        Ok(parse_ls_la(&out))
+    }
+
+    /// 下载容器内单个文件（GET /containers/{id}/archive → ustar 解包取第一个普通文件）。
+    pub fn container_fs_read(&self, id: &str, path: &str) -> Result<Vec<u8>, String> {
+        let client = self.http_with_timeout(Duration::from_secs(300))?;
+        let resp = client
+            .get(self.url(&format!(
+                "/containers/{}/archive?path={}",
+                urlencode(id),
+                urlencode(path)
+            )))
+            .send()
+            .map_err(|e| format!("读取文件失败: {}", e))?;
+        let status = resp.status();
+        let bytes = resp.bytes().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!(
+                "引擎返回 {}：{}",
+                status,
+                extract_engine_error(&String::from_utf8_lossy(&bytes))
+            ));
+        }
+        tar_first_regular_file(&bytes)
+    }
+
+    /// 上传本地文件到容器目录（单文件打包 tar → PUT /containers/{id}/archive）。
+    /// filename 为 tar 内条目名，仅取文件名部分，防止路径穿越。
+    pub fn container_fs_write(&self, id: &str, dir: &str, filename: &str, data: &[u8]) -> Result<(), String> {
+        let client = self.http_with_timeout(Duration::from_secs(300))?;
+        let safe_name = filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(filename)
+            .trim()
+            .to_string();
+        if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+            return Err("文件名不合法".to_string());
+        }
+        let mut tar = Vec::with_capacity(data.len() + 2048);
+        write_tar_entry(&mut tar, &safe_name, data, false);
+        tar.extend_from_slice(&[0u8; 1024]);
+        let resp = client
+            .put(self.url(&format!(
+                "/containers/{}/archive?path={}",
+                urlencode(id),
+                urlencode(dir)
+            )))
+            .header("Content-Type", "application/x-tar")
+            .body(tar)
+            .send()
+            .map_err(|e| format!("上传失败: {}", e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().unwrap_or_default();
+            return Err(format!("引擎返回 {}: {}", status, extract_engine_error(&text)));
+        }
+        Ok(())
+    }
+
+    /// 删除容器内文件/目录（exec rm -rf，前端需二次确认）。
+    pub fn container_fs_delete(&self, id: &str, path: &str) -> Result<(), String> {
+        let out = self.exec_in_container(
+            id,
+            vec!["rm".into(), "-rf".into(), path.into()],
+            None,
+            None,
+        )?;
+        if out.contains("退出码") && !out.contains("[退出码 0]") {
+            return Err(format!("删除失败：{}", out.trim()));
+        }
+        Ok(())
+    }
+
     /// 镜像详情（GET /images/{name}/json）。
     pub fn inspect_image(&self, name: &str) -> Result<ImageDetail, String> {
         let client = self.http()?;
@@ -1752,4 +1950,108 @@ fn write_tar_entry(out: &mut Vec<u8>, name: &str, content: &[u8], is_dir: bool) 
     out.extend_from_slice(content);
     let pad = (512 - content.len() % 512) % 512;
     out.extend(std::iter::repeat(0u8).take(pad));
+}
+
+/// 容器文件系统条目（文件浏览用）
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mode: String,
+    pub mtime: String,
+}
+
+/// 解析 `ls -la` 输出（GNU/busybox 兼容：8 个元数据字段 + 名称，
+/// 名称可能含空格与 " -> target" 软链接尾巴，原样保留）。
+fn parse_ls_la(out: &str) -> Vec<FsEntry> {
+    let mut entries = Vec::new();
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with("total ") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 9 {
+            continue;
+        }
+        let mode = tokens[0].to_string();
+        if !mode.starts_with('-') && !mode.starts_with('d') && !mode.starts_with('l') {
+            continue; // 非常规行
+        }
+        let name = tokens[8..].join(" ");
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        entries.push(FsEntry {
+            is_dir: mode.starts_with('d'),
+            size: tokens[4].parse().unwrap_or(0),
+            mtime: format!("{} {} {}", tokens[5], tokens[6], tokens[7]),
+            name,
+            mode,
+        });
+    }
+    // 目录在前、按名称排序
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries
+}
+
+/// 从 Docker archive API 返回的 ustar 流中提取第一个普通文件的内容。
+/// 支持 ustar 前缀长名（typeflag 'L' 的 GNU LongName 也顺手处理）。
+fn tar_first_regular_file(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut off = 0usize;
+    let mut pending_longname: Option<String> = None;
+    while off + 512 <= data.len() {
+        let head = &data[off..off + 512];
+        if head.iter().all(|b| *b == 0) {
+            break;
+        }
+        let size_oct = std::str::from_utf8(&head[124..136])
+            .unwrap_or("0")
+            .trim_end_matches('\0')
+            .trim();
+        let size = if size_oct.is_empty() {
+            0usize
+        } else {
+            usize::from_str_radix(size_oct, 8).map_err(|_| "tar 头损坏".to_string())?
+        };
+        let typeflag = head[156];
+        let name_bytes = &head[..100.min(head.len())];
+        let mut name = String::from_utf8_lossy(name_bytes)
+            .trim_end_matches('\0')
+            .to_string();
+        // ustar prefix 字段（345..500）
+        let prefix = String::from_utf8_lossy(&head[345..500.min(head.len())])
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+        if !prefix.is_empty() {
+            name = format!("{}/{}", prefix, name);
+        }
+        let data_start = off + 512;
+        let data_end = (data_start + size).min(data.len());
+        let entry_data = data[data_start..data_end].to_vec();
+        off = data_start + size.div_ceil(512) * 512;
+
+        match typeflag {
+            b'L' => {
+                // GNU LongName：内容为真实文件名（去掉尾部 \0）
+                let real = String::from_utf8_lossy(&entry_data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                pending_longname = Some(real);
+            }
+            b'0' | 0 => {
+                if let Some(real) = pending_longname.take() {
+                    name = real;
+                }
+                // Docker archive GET 对目录路径也会返回其父目录的 tar；只要普通文件
+                return Ok(entry_data);
+            }
+            _ => {
+                pending_longname = None;
+            }
+        }
+    }
+    Err("归档中未找到文件内容（目标可能是目录）".to_string())
 }
