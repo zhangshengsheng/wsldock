@@ -55,7 +55,9 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 
 ## CLI 与 MCP（供脚本 / AI 调用）
 
-全部功能封装为 33 个工具（CLI 与 MCP 共用同一执行核心 `tools.rs`），随 MSI 附带 `wsldock-cli.exe`。
+全部功能封装为 58 个工具（CLI 与 MCP 共用同一执行核心 `tools.rs`），随 MSI 附带 `wsldock-cli.exe`。覆盖容器（创建/启动/查看/复制/编辑/重命名/提交/导出/删除）、镜像（下载/详情/打标签/导入/导出/推送/构建/扫描）、网络与卷、Compose、WSL/引擎、镜像代理、测试诊断全流程。
+
+> CLI 会自动为 WSL 发行版建立保活会话并等待引擎就绪，避免 WSL2 空闲回收导致命令间引擎掉线。`commit` 走 WSL 内 docker CLI（unix socket），兼容 Docker 29 对 TCP 端点的限制。
 
 ```bash
 wsldock-cli status                          # 状态
@@ -79,6 +81,35 @@ AI 接入（MCP 配置）：
 | `probe_tool` | `wsldock-cli probe <工具名> '<json参数>'` | 探测单个工具，返回 `{tool,ok,ms,result/error}`，便于 AI 逐个测试（不允许嵌套调用以上三个工具） |
 
 三者均通过 MCP `tools/call` 调用，返回 JSON 文本；`isError` 仅表示工具本身执行异常，自检失败项以 `ok:false` 呈现在报告中。
+
+### 全流程 CLI 速查
+
+```bash
+# 容器：下载 → 创建启动 → 查看 → 复制 → 编辑 → 提交 → 删除
+wsldock-cli pull alpine
+wsldock-cli run alpine --name web sleep infinity   # -- 后为容器命令
+wsldock-cli ps --all
+wsldock-cli clone web web2                          # 复制
+wsldock-cli rename web2 web3                        # 编辑/重命名
+wsldock-cli commit web --repo myimg --tag v1        # 提交为镜像
+wsldock-cli top web && wsldock-cli logs web --tail 20 && wsldock-cli fs ls web /
+wsldock-cli rm web --force && wsldock-cli rm web3 --force
+
+# 镜像：详情 → 打标签 → 导出 → 导入 → 扫描
+wsldock-cli inspect-image alpine
+wsldock-cli tag alpine --repo myimg --tag latest
+wsldock-cli export-image alpine --path D:/images/alpine.tar
+wsldock-cli load D:/images/alpine.tar
+wsldock-cli scan alpine                             # Trivy 漏洞扫描（较慢）
+
+# 网络与卷
+wsldock-cli net-create mynet && wsldock-cli net-rm mynet
+wsldock-cli vol-create myvol && wsldock-cli vol-rm myvol
+
+# 代理 / 系统
+wsldock-cli proxy get && wsldock-cli proxy set --mirrors https://docker.m.daocloud.io
+wsldock-cli proxy test && wsldock-cli versions-check && wsldock-cli info
+```
 
 ## 构建与打包
 

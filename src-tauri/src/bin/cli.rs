@@ -19,42 +19,60 @@ fn main() {
         print_help();
         std::process::exit(2);
     }
+    // 保活会话：WSL2 发行版空闲会被回收（Stopped），导致 Docker API 127.0.0.1:2375
+    // 在 CLI 连续调用间掉线。GUI 由 AppState.keepalive 持有常驻进程，CLI 这里在
+    // 进程生命期内拉起同样的保活会话，退出时自动回收（Child drop 不杀进程，故显式 kill）。
+    let _keepalive = wsldock_lib::backend::wsl::spawn_keepalive(&wsldock_lib::backend::wsl::pick_preferred_distro().unwrap_or_default());
+    // 引擎刚被保活会话拉起时需要 1-3 秒监听 2375；等待其就绪，避免首发命令撞上连接失败。
+    // 纯本地命令（help/tools/mcp/代理预设等）无需等待，靠 ping 快速判断。
+    let needs_engine = !matches!(args[0].as_str(),
+        "mcp" | "tools" | "help" | "--help" | "-h" | "distros" | "vhdx" | "vhdx-move"
+        | "migrate" | "wsl-shutdown" | "proxy-presets" | "proxy" | "selftest" | "doctor"
+        | "probe" | "endpoint" | "dd-detect");
+    if needs_engine {
+        let client = wsldock_lib::docker::client::DockerClient::default();
+        for _ in 0..12 {
+            if client.ping().unwrap_or(false) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    let code = run(&args);
+    if let Some(mut child) = _keepalive { let _ = child.kill(); let _ = child.wait(); }
+    std::process::exit(code);
+}
+
+fn run(args: &[String]) -> i32 {
     match args[0].as_str() {
-        "mcp" => mcp_main(),
+        "mcp" => { mcp_main(); 0 }
         "tools" => {
             for (n, d) in tools::TOOLS {
                 println!("{:<22} {}", n, d);
             }
+            0
         }
         "call" => {
             if args.len() < 2 {
                 eprintln!("用法: wsldock-cli call <tool> '<json参数>'");
-                std::process::exit(2);
+                return 2;
             }
             let tool = &args[1];
             let arg_json: serde_json::Value = if args.len() >= 3 {
-                serde_json::from_str(&args[2]).unwrap_or_else(|e| {
-                    eprintln!("参数 JSON 解析失败: {}", e);
-                    std::process::exit(2);
-                })
+                match serde_json::from_str(&args[2]) {
+                    Ok(v) => v,
+                    Err(e) => { eprintln!("参数 JSON 解析失败: {}", e); return 2; }
+                }
             } else {
                 serde_json::json!({})
             };
             match tools::exec_tool(tool, &arg_json) {
-                Ok(out) => println!("{}", out),
-                Err(e) => {
-                    eprintln!("✗ {}", e);
-                    std::process::exit(1);
-                }
+                Ok(out) => { println!("{}", out); 0 }
+                Err(e) => { eprintln!("✗ {}", e); 1 }
             }
         }
-        "help" | "--help" | "-h" => print_help(),
+        "help" | "--help" | "-h" => { print_help(); 0 }
         _ => match dispatch(&args) {
-            Ok(out) => println!("{}", out),
-            Err(e) => {
-                eprintln!("✗ {}", e);
-                std::process::exit(1);
-            }
+            Ok(out) => { println!("{}", out); 0 }
+            Err(e) => { eprintln!("✗ {}", e); 1 }
         },
     }
 }
@@ -82,6 +100,22 @@ fn print_help() {
     println!("  vhdx-move <目标目录> [--distro D]");
     println!("  migrate <源> <目标> <tar>  迁移 docker 数据");
     println!("  tools / call <tool> '<json>'   直接调用底层工具");
+    println!("\n容器全流程:");
+    println!("  clone <容器> <新名> [--no-start]       复制容器");
+    println!("  recreate <容器>                       编辑重建容器");
+    println!("  rename <容器> <新名>                  重命名");
+    println!("  top <容器>                            容器内进程");
+    println!("  commit <容器> --repo R [--tag T]      提交为镜像");
+    println!("  export <容器> --path <tar>            导出容器");
+    println!("  fs ls|cat|rm <容器> <路径>            容器内文件浏览");
+    println!("\n镜像全流程:");
+    println!("  inspect-image <镜像> / scan <镜像>    镜像详情 / 漏洞扫描");
+    println!("  load <tar> / tag <源> --repo R --tag T");
+    println!("  push --repo R [--tag T] / build --context DIR --repo R --tag T");
+    println!("  export-image <镜像> --path <tar>");
+    println!("\n代理 / 系统:");
+    println!("  proxy get|set|test [--mirrors a,b] [--prefix T]");
+    println!("  proxy-presets / versions-check / info / endpoint <端点> / dd-detect / wsl-shutdown");
     println!("\n测试 / 诊断（供 AI 调用）:");
     println!("  selftest [--mode read|write]  一键自检，返回结构化 PASS/FAIL 报告");
     println!("  doctor                        环境诊断，输出问题清单与修复建议");
@@ -117,6 +151,22 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             "--name" => { i += 1; j.insert("name".into(), serde_json::Value::String(rest.get(i).ok_or("--name 缺参数")?.clone())); }
             "--restart" => { i += 1; j.insert("restart".into(), serde_json::Value::String(rest.get(i).ok_or("--restart 缺参数")?.clone())); }
             "--mode" => { i += 1; j.insert("mode".into(), serde_json::Value::String(rest.get(i).ok_or("--mode 缺参数")?.clone())); }
+            "--repo" => { i += 1; j.insert("repo".into(), serde_json::Value::String(rest.get(i).ok_or("--repo 缺参数")?.clone())); }
+            "--tag" => { i += 1; j.insert("tag".into(), serde_json::Value::String(rest.get(i).ok_or("--tag 缺参数")?.clone())); }
+            "--path" => { i += 1; j.insert("path".into(), serde_json::Value::String(rest.get(i).ok_or("--path 缺参数")?.clone())); }
+            "--source" => { i += 1; j.insert("source".into(), serde_json::Value::String(rest.get(i).ok_or("--source 缺参数")?.clone())); }
+            "--new-name" => { i += 1; j.insert("new_name".into(), serde_json::Value::String(rest.get(i).ok_or("--new-name 缺参数")?.clone())); }
+            "--author" => { i += 1; j.insert("author".into(), serde_json::Value::String(rest.get(i).ok_or("--author 缺参数")?.clone())); }
+            "--message" => { i += 1; j.insert("message".into(), serde_json::Value::String(rest.get(i).ok_or("--message 缺参数")?.clone())); }
+            "--username" => { i += 1; j.insert("username".into(), serde_json::Value::String(rest.get(i).ok_or("--username 缺参数")?.clone())); }
+            "--password" => { i += 1; j.insert("password".into(), serde_json::Value::String(rest.get(i).ok_or("--password 缺参数")?.clone())); }
+            "--context" => { i += 1; j.insert("context_dir".into(), serde_json::Value::String(rest.get(i).ok_or("--context 缺参数")?.clone())); }
+            "--dockerfile" => { i += 1; j.insert("dockerfile".into(), serde_json::Value::String(rest.get(i).ok_or("--dockerfile 缺参数")?.clone())); }
+            "--image" => { i += 1; j.insert("image".into(), serde_json::Value::String(rest.get(i).ok_or("--image 缺参数")?.clone())); }
+            "--endpoint" => { i += 1; j.insert("endpoint".into(), serde_json::Value::String(rest.get(i).ok_or("--endpoint 缺参数")?.clone())); }
+            "--mirrors" => { i += 1; let arr: Vec<serde_json::Value> = rest.get(i).ok_or("--mirrors 缺参数")?.split(',').filter(|s| !s.is_empty()).map(|s| s.into()).collect(); j.insert("mirrors".into(), serde_json::Value::Array(arr)); }
+            "--prefix" => { i += 1; j.insert("prefix".into(), serde_json::Value::String(rest.get(i).ok_or("--prefix 缺参数")?.clone())); }
+            "--no-start" => { j.insert("start".into(), false.into()); }
             "--" => { pos.extend(rest[i + 1..].iter().map(|s| s.to_string())); break; }
             other => pos.push(other.to_string()),
         }
@@ -173,6 +223,50 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             j.insert("tar_path".into(), pos[2].clone().into());
             ("migrate_docker_data", "")
         }
+        // 容器全流程
+        "clone" => { j.insert("name".into(), pos.get(1).cloned().unwrap_or_default().into()); ("clone_container", "") }
+        "recreate" => ("recreate_container", ""),
+        "rename" => { j.insert("new_name".into(), pos.get(1).cloned().unwrap_or_default().into()); ("rename_container", "") }
+        "top" => ("container_top", ""),
+        "commit" => ("commit_container", ""),
+        "export" => ("export_container", ""),
+        // 镜像全流程
+        "inspect-image" => { j.insert("name".into(), pos.first().cloned().unwrap_or_default().into()); ("inspect_image", "") }
+        "export-image" => { j.insert("name".into(), pos.first().cloned().unwrap_or_default().into()); ("export_image", "") }
+        "load" => ("load_image", ""),
+        "tag" => { j.insert("source".into(), pos.first().cloned().unwrap_or_default().into()); ("tag_image", "") }
+        "push" => ("push_image", ""),
+        "build" => ("build_image", ""),
+        "scan" => { j.insert("image".into(), pos.first().cloned().unwrap_or_default().into()); ("scan_image", "") }
+        // 容器文件浏览
+        "fs" => {
+            let sub = pos.first().map(|s| s.as_str()).unwrap_or("");
+            // fs <sub> <容器> [路径]：pos[0]=子命令, pos[1]=容器, pos[2]=路径
+            if let Some(id) = pos.get(1) { j.insert("id".into(), id.clone().into()); }
+            if let Some(path) = pos.get(2) { j.insert("path".into(), path.clone().into()); }
+            return match sub {
+                "ls" | "list" => tools::exec_tool("fs_list", &Value::Object(j)),
+                "cat" | "read" => tools::exec_tool("fs_read", &Value::Object(j)),
+                "rm" | "delete" => tools::exec_tool("fs_delete", &Value::Object(j)),
+                _ => Err("fs 子命令: ls|cat|rm".into()),
+            };
+        }
+        // 代理 / 版本 / 端点 / 维护
+        "proxy-presets" => ("proxy_presets", ""),
+        "proxy" => {
+            let sub = pos.first().map(|s| s.as_str()).unwrap_or("");
+            return match sub {
+                "get" => tools::exec_tool("proxy_get", &Value::Object(j)),
+                "set" => tools::exec_tool("proxy_set", &Value::Object(j)),
+                "test" => tools::exec_tool("proxy_test", &Value::Object(j)),
+                _ => Err("proxy 子命令: get|set|test".into()),
+            };
+        }
+        "versions-check" => ("versions_check", ""),
+        "endpoint" => ("engine_set_endpoint", ""),
+        "dd-detect" => ("docker_desktop_detect", ""),
+        "info" => ("engine_info", ""),
+        "wsl-shutdown" => ("wsl_shutdown", ""),
         "selftest" => ("selftest", ""),
         "doctor" => ("doctor", ""),
         "probe" => {
@@ -204,6 +298,11 @@ fn dispatch(args: &[String]) -> Result<String, String> {
         "run_container" => {
             let image = pos.first().ok_or("缺少镜像名")?;
             j.insert("image".into(), image.clone().into());
+            // run <镜像> -- cmd... ：-- 之后的参数为容器命令；未显式给 -- 时用 rest 中
+            // 镜像名之后的位置参数作为命令，避免 alpine 这类镜像执行默认命令后立即退出。
+            if pos.len() > 1 {
+                j.insert("cmd".into(), serde_json::Value::Array(pos[1..].iter().map(|s| s.clone().into()).collect()));
+            }
         }
         "pull_image" => { j.insert("image".into(), pos.first().ok_or("缺少镜像名")?.clone().into()); }
         "remove_image" | "check_image_update" => { j.insert("id".into(), pos.first().ok_or("缺少镜像 ID")?.clone().into()); j.entry("id").or_insert_with(|| pos.first().cloned().unwrap_or_default().into()); j.insert("image".into(), pos.first().cloned().unwrap_or_default().into()); }
@@ -212,6 +311,25 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             j.insert(k.into(), pos.first().ok_or("缺少名称")?.clone().into());
         }
         "prune" => { j.insert("kind".into(), pos.first().cloned().unwrap_or_else(|| "all".into()).into()); }
+        // 容器全流程：第一个位置参数为容器 id
+        "clone_container" | "recreate_container" | "rename_container" | "container_top"
+        | "commit_container" | "export_container" => {
+            let id = pos.first().ok_or("缺少容器 ID/名称")?;
+            j.insert("id".into(), id.clone().into());
+        }
+        "load_image" => {
+            let path = pos.first().ok_or("缺少路径")?;
+            j.insert("path".into(), path.clone().into());
+        }
+        "export_image" => {
+            if j.get("path").is_none() {
+                if let Some(p) = pos.first() { j.insert("path".into(), p.clone().into()); }
+            }
+        }
+        "push_image" | "build_image" => {
+            if subject == "push_image" && j.get("repo").is_none() { j.insert("repo".into(), pos.first().cloned().unwrap_or_default().into()); }
+            if subject == "build_image" && j.get("context_dir").is_none() { j.insert("context_dir".into(), pos.first().cloned().unwrap_or_default().into()); }
+        }
         _ => {}
     }
 

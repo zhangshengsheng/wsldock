@@ -47,6 +47,35 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("selftest", "一键自检：逐项检查 WSL/引擎/容器/镜像/网络/卷/磁盘/工具清单，返回结构化 PASS/FAIL 报告（mode=write 时附带写操作往返测试）"),
     ("doctor", "环境诊断：复用 health_check 与 Docker Desktop 检测，输出健康状态、问题清单与修复建议（JSON）"),
     ("probe_tool", "探测任意单个工具调用：返回 ok/耗时/结果或错误（JSON），便于 AI 逐个工具测试；不支持嵌套 selftest/doctor/probe_tool"),
+    // ==================== 容器全流程：复制 / 编辑 / 导出 / 进程 / 提交 / 重命名 ====================
+    ("clone_container", "复制容器：按原配置以新名字重建（name/start）"),
+    ("recreate_container", "编辑重建容器：保留原配置重新创建"),
+    ("rename_container", "重命名容器（id/new_name）"),
+    ("container_top", "查看容器内进程列表"),
+    ("commit_container", "把容器提交为新镜像（id/repo/tag/author/message）"),
+    ("export_container", "导出容器文件系统为 tar（id/path）"),
+    ("export_image", "导出镜像为 tar（name/path，docker save）"),
+    // ==================== 镜像全流程：详情 / 导入 / 打标签 / 推送 / 构建 / 扫描 ====================
+    ("inspect_image", "查看镜像详情（配置/层/环境变量）"),
+    ("load_image", "从 tar 文件导入镜像（path）"),
+    ("tag_image", "给镜像打标签（source/repo/tag）"),
+    ("push_image", "推送镜像到仓库（repo/tag/username/password）"),
+    ("build_image", "用 Dockerfile 构建镜像（context_dir/dockerfile/repo/tag）"),
+    ("scan_image", "Trivy 扫描镜像漏洞（image）"),
+    // ==================== 容器内文件浏览 ====================
+    ("fs_list", "列出容器内目录文件（id/path）"),
+    ("fs_read", "读取容器内文件内容（id/path，文本）"),
+    ("fs_delete", "删除容器内文件（id/path）"),
+    // ==================== 代理 / 版本 / 端点 / 维护 ====================
+    ("proxy_presets", "列出镜像加速预设"),
+    ("proxy_get", "查看当前 registry-mirrors 与拉取前缀"),
+    ("proxy_set", "设置 registry-mirrors 与拉取前缀（mirrors/prefix）"),
+    ("proxy_test", "测试镜像加速是否可用（image）"),
+    ("versions_check", "检测 Docker/WSL 是否有新版本"),
+    ("engine_set_endpoint", "切换引擎端点（endpoint，支持 Docker Desktop TCP）"),
+    ("docker_desktop_detect", "检测 Docker Desktop 安装与内部发行版"),
+    ("engine_info", "查看 Docker 引擎详细信息"),
+    ("wsl_shutdown", "关闭所有 WSL 发行版（维护操作前用）"),
 ];
 
 /// 参数的简要 schema（MCP tools/list 用，宽松 schema：对象 + 描述）。
@@ -85,6 +114,31 @@ pub fn tool_schema(name: &str) -> Value {
         "selftest" => json!({"type":"object","properties":{"mode":{"type":"string","enum":["read","write"],"description":"read=只读自检（默认）；write=附带创建并清理测试网络/卷的往返测试"},"distro":{"type":"string"}}}),
         "doctor" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
         "probe_tool" => json!({"type":"object","required":["tool"],"properties":{"tool":{"type":"string","description":"要探测的工具名"},"args":{"type":"object","description":"传给该工具的参数对象"}}}),
+        "clone_container" => json!({"type":"object","required":["id","name"],"properties":{"id":{"type":"string"},"name":{"type":"string","description":"新容器名"},"start":{"type":"boolean","description":"是否立即启动，默认 true"}}}),
+        "recreate_container" => json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
+        "rename_container" => json!({"type":"object","required":["id","new_name"],"properties":{"id":{"type":"string"},"new_name":{"type":"string"}}}),
+        "container_top" => json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}),
+        "commit_container" => json!({"type":"object","required":["id","repo","tag"],"properties":{"id":{"type":"string"},"repo":{"type":"string"},"tag":{"type":"string"},"author":{"type":"string"},"message":{"type":"string"}}}),
+        "export_container" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string","description":"Windows 侧保存 tar 的路径"}}}),
+        "export_image" => json!({"type":"object","required":["name","path"],"properties":{"name":{"type":"string"},"path":{"type":"string"}}}),
+        "inspect_image" => json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}),
+        "load_image" => json!({"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Windows 侧 tar 路径"}}}),
+        "tag_image" => json!({"type":"object","required":["source","repo","tag"],"properties":{"source":{"type":"string"},"repo":{"type":"string"},"tag":{"type":"string"}}}),
+        "push_image" => json!({"type":"object","required":["repo","tag"],"properties":{"repo":{"type":"string"},"tag":{"type":"string"},"username":{"type":"string"},"password":{"type":"string"}}}),
+        "build_image" => json!({"type":"object","required":["context_dir","repo","tag"],"properties":{"context_dir":{"type":"string","description":"Windows 侧构建上下文目录"},"dockerfile":{"type":"string"},"repo":{"type":"string"},"tag":{"type":"string"}}}),
+        "scan_image" => json!({"type":"object","required":["image"],"properties":{"image":{"type":"string"}}}),
+        "fs_list" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string","description":"容器内路径，如 /"}}}),
+        "fs_read" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string"}}}),
+        "fs_delete" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string"}}}),
+        "proxy_presets" => json!({"type":"object","properties":{}}),
+        "proxy_get" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "proxy_set" => json!({"type":"object","required":["mirrors"],"properties":{"distro":{"type":"string"},"mirrors":{"type":"array","items":{"type":"string"}},"prefix":{"type":"string","description":"拉取前缀模板，如 docker.m.daocloud.io/library/{image}"}}}),
+        "proxy_test" => json!({"type":"object","properties":{"image":{"type":"string","description":"默认 alpine"}}}),
+        "versions_check" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "engine_set_endpoint" => json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","description":"如 tcp://127.0.0.1:2375"}}}),
+        "docker_desktop_detect" => json!({"type":"object","properties":{}}),
+        "engine_info" => json!({"type":"object","properties":{}}),
+        "wsl_shutdown" => json!({"type":"object","properties":{}}),
         _ => json!({"type":"object","properties":{}}),
     }
 }
@@ -107,6 +161,11 @@ fn arg_str(args: &Value, key: &str) -> Option<String> {
 
 fn arg_bool(args: &Value, key: &str) -> bool {
     args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// 把参数包成 shell 单引号字面量，避免注入（单引号用 '\'' 转义）。
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn to_json<T: serde::Serialize>(v: &Result<T, String>) -> Result<String, String> {
@@ -560,6 +619,172 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
                 }),
             };
             Ok(serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?)
+        }
+
+        // ==================== 容器全流程：复制 / 编辑 / 导出 / 进程 / 提交 / 重命名 ====================
+        "clone_container" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let new_name = arg_str(&args, "name").unwrap_or_default();
+            let start = arg_bool(&args, "start") || !args.get("start").is_some(); // 默认 true
+            let (cid, name) = client().clone_container(&id, &new_name, start)?;
+            Ok(serde_json::to_string_pretty(&json!({"id": cid, "name": name, "started": start})).map_err(|e| e.to_string())?)
+        }
+        "recreate_container" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let (cid, name) = client().recreate_container(&id)?;
+            Ok(format!("容器已重建并启动: {} ({})", name, &cid[..12.min(cid.len())]))
+        }
+        "rename_container" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let new_name = arg_str(&args, "new_name").ok_or("缺少 new_name")?;
+            client().rename_container(&id, &new_name)?;
+            Ok(format!("容器 {} 已重命名为 {}", id, new_name))
+        }
+        "container_top" => to_json(&client().container_top(&arg_str(&args, "id").ok_or("缺少 id")?)),
+        "commit_container" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let repo = arg_str(&args, "repo").ok_or("缺少 repo")?;
+            let tag = arg_str(&args, "tag").unwrap_or_else(|| "latest".into());
+            // Docker 29.x 的 TCP 2375 端点对 POST /containers/{id}/commit 返回 404
+            // （unix socket 正常）。GUI 与 CLI 统一改走 WSL 内 docker CLI（unix socket），
+            // 与引擎侧能力一致；TCP 方式作为兼容旧版引擎的回退。
+            let distro = distro_of(&args);
+            let image_ref = format!("{}:{}", repo, tag);
+            let mut script = format!("docker commit {}", shell_quote(&id));
+            if let Some(a) = arg_str(&args, "author").filter(|s| !s.trim().is_empty()) {
+                script.push_str(&format!(" --author {}", shell_quote(&a)));
+            }
+            if let Some(m) = arg_str(&args, "message").filter(|s| !s.trim().is_empty()) {
+                script.push_str(&format!(" --change {}", shell_quote(&format!("LABEL message={}", m))));
+            }
+            script.push_str(&format!(" {}", shell_quote(&image_ref)));
+            let out = crate::backend::command::run_in_distro(&distro, &script);
+            if out.success {
+                let img = out.stdout.trim().lines().last().unwrap_or("").trim().to_string();
+                Ok(format!("已提交为镜像 {} ({})", image_ref, img.trim_start_matches("sha256:")))
+            } else {
+                // 回退 TCP API（兼容未禁用 commit 端点的旧引擎）
+                let image_id = client().commit_container(&id, &repo, &tag, None, None)?;
+                Ok(format!("已提交为镜像 {} ({})", image_ref, &image_id[..12.min(image_id.len())]))
+            }
+        }
+        "export_container" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let n = client().export_container(&id, &path)?;
+            Ok(format!("容器已导出到 {} ({:.2} MB)", path, n as f64 / 1048576.0))
+        }
+        "export_image" => {
+            let name = arg_str(&args, "name").ok_or("缺少 name")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let n = client().export_image(&name, &path)?;
+            Ok(format!("镜像已导出到 {} ({:.2} MB)", path, n as f64 / 1048576.0))
+        }
+
+        // ==================== 镜像全流程：详情 / 导入 / 打标签 / 推送 / 构建 / 扫描 ====================
+        "inspect_image" => to_json(&client().inspect_image(&arg_str(&args, "name").ok_or("缺少 name")?)),
+        "load_image" => {
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let lines = client().load_image(&path)?;
+            Ok(format!("镜像导入完成:\n{}", lines.join("\n")))
+        }
+        "tag_image" => {
+            let source = arg_str(&args, "source").ok_or("缺少 source")?;
+            let repo = arg_str(&args, "repo").ok_or("缺少 repo")?;
+            let tag = arg_str(&args, "tag").unwrap_or_else(|| "latest".into());
+            client().tag_image(&source, &repo, &tag)?;
+            Ok(format!("已打标签 {} -> {}:{}", source, repo, tag))
+        }
+        "push_image" => {
+            let repo = arg_str(&args, "repo").ok_or("缺少 repo")?;
+            let tag = arg_str(&args, "tag").unwrap_or_else(|| "latest".into());
+            let mut log = String::new();
+            client().push_image(&repo, &tag,
+                arg_str(&args, "username").as_deref(), arg_str(&args, "password").as_deref(),
+                |l| { log.push_str(l); log.push('\n') })?;
+            Ok(format!("镜像 {}:{} 推送完成\n{}", repo, tag, log.trim()))
+        }
+        "build_image" => {
+            let context = arg_str(&args, "context_dir").ok_or("缺少 context_dir")?;
+            let repo = arg_str(&args, "repo").ok_or("缺少 repo")?;
+            let tag = arg_str(&args, "tag").unwrap_or_else(|| "latest".into());
+            let df = arg_str(&args, "dockerfile").unwrap_or_else(|| "Dockerfile".into());
+            let mut log = String::new();
+            client().build_image(&context, &df, &repo, &tag, |l| { log.push_str(l); log.push('\n') })?;
+            Ok(format!("镜像 {}:{} 构建完成\n{}", repo, tag, log.trim()))
+        }
+        "scan_image" => to_json(&client().image_scan_vulnerabilities(&arg_str(&args, "image").ok_or("缺少 image")?)),
+
+        // ==================== 容器内文件浏览 ====================
+        "fs_list" => to_json(&client().container_fs_list(
+            &arg_str(&args, "id").ok_or("缺少 id")?,
+            &arg_str(&args, "path").unwrap_or_else(|| "/".into()))),
+        "fs_read" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let bytes = client().container_fs_read(&id, &path)?;
+            Ok(String::from_utf8_lossy(&bytes).to_string())
+        }
+        "fs_delete" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            client().container_fs_delete(&id, &path)?;
+            Ok(format!("容器内文件 {} 已删除", path))
+        }
+
+        // ==================== 代理 / 版本 / 端点 / 维护 ====================
+        "proxy_presets" => to_json(&Ok(crate::backend::proxy::presets())),
+        "proxy_get" => {
+            let distro = distro_of(&args);
+            Ok(serde_json::to_string_pretty(&json!({
+                "distro": distro,
+                "mirrors": crate::backend::proxy::get_mirrors(&distro),
+                "prefix": client().prefix_template,
+            })).map_err(|e| e.to_string())?)
+        }
+        "proxy_set" => {
+            let distro = distro_of(&args);
+            let mirrors: Vec<String> = args.get("mirrors")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .ok_or("缺少 mirrors（字符串数组）")?;
+            let out = crate::backend::proxy::set_mirrors(&distro, &mirrors);
+            if !out.success { return Err(format!("设置镜像源失败: {}", out.combined().trim())); }
+            Ok(format!("registry-mirrors 已设置（{} 项），引擎已重启：\n{}", mirrors.len(), out.stdout.trim()))
+        }
+        "proxy_test" => {
+            let distro = distro_of(&args);
+            let image = arg_str(&args, "image").unwrap_or_else(|| "alpine".into());
+            let out = crate::backend::proxy::test_mirror(&distro, &image);
+            if out.success { Ok(format!("代理测试成功（{}）:\n{}", image, out.stdout.trim())) }
+            else { Err(format!("代理测试失败: {}", out.combined().trim())) }
+        }
+        "versions_check" => to_json(&Ok(crate::backend::versions::check_versions(&distro_of(&args)))),
+        "engine_set_endpoint" => {
+            let ep = arg_str(&args, "endpoint").ok_or("缺少 endpoint")?.trim().trim_end_matches('/').to_string();
+            if ep.is_empty() { return Err("endpoint 不能为空".into()); }
+            let probe = DockerClient::new(&ep);
+            if !probe.ping().unwrap_or(false) { return Err(format!("端点 {} 不可达", ep)); }
+            let version = probe.version_text().unwrap_or_default();
+            // CLI 为短命进程，端点仅在本次调用验证；持久化端点请在 GUI 设置
+            Ok(serde_json::to_string_pretty(&json!({"endpoint": ep, "version": version, "note": "CLI 中端点仅本次验证；持久化请在 GUI 系统设置"})).map_err(|e| e.to_string())?)
+        }
+        "docker_desktop_detect" => {
+            let dd = migration::detect_docker_desktop();
+            Ok(serde_json::to_string_pretty(&json!({
+                "app_installed": dd.app_installed,
+                "engine_distro": dd.engine_distro_exists,
+                "data_distro": dd.data_distro_exists,
+                "data_size_hint": dd.data_size_hint,
+                "pipe_exists": std::path::Path::new(r"\\.\pipe\docker_engine").exists(),
+            })).map_err(|e| e.to_string())?)
+        }
+        "engine_info" => to_json(&client().info()),
+        "wsl_shutdown" => {
+            let distro = distro_of(&args);
+            let out = wsl::shutdown_distro(&distro);
+            if out.success { Ok(format!("WSL 发行版 {} 已关闭", distro)) }
+            else { Err(format!("关闭发行版失败: {}", out.combined().trim())) }
         }
 
         _ => Err(format!(
