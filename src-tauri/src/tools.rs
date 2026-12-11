@@ -447,7 +447,7 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
                 checks.push(run_check("write_network", || {
                     client().create_network(&net_name, "bridge")?;
                     let _ = client().remove_network(&net_name); // 尽力清理
-                    Ok(format!("网络 {}] 创建并清理成功", net_name))
+                    Ok(format!("网络 {} 创建并清理成功", net_name))
                 }));
                 checks.push(run_check("write_volume", || {
                     client().create_volume(&vol_name)?;
