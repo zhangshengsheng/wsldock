@@ -2,6 +2,10 @@
 import { ref } from 'vue'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import type { RunPrefill } from '@/components/RunContainerDialog.vue'
+import { call, errorText } from '@/services/tauri'
+import { useAppStore } from '@/stores/app'
+
+const store = useAppStore()
 
 interface Template {
   key: string
@@ -117,8 +121,27 @@ const templates: Template[] = [
 const runOpen = ref(false)
 const runImage = ref('')
 const runPrefill = ref<RunPrefill | null>(null)
+const pullingKey = ref('')
 
-function deploy(t: Template) {
+async function deploy(t: Template) {
+  if (pullingKey.value) return
+  // 模板镜像可能尚未拉取：先查本地，缺失时自动拉取（走配置的加速前缀），再打开参数弹窗
+  pullingKey.value = t.key
+  try {
+    const images = await call<{ name: string }[]>('docker_list_images', {})
+    const wanted = t.image.includes(':') ? t.image : `${t.image}:latest`
+    const exists = images.some(i => i.name === t.image || i.name === wanted)
+    if (!exists) {
+      store.toast(`首次部署「${t.name}」，正在拉取镜像 ${t.image}…`, 'info')
+      await call<string[]>('docker_pull_image', { image: t.image })
+      store.toast(`镜像 ${t.image} 拉取完成`, 'ok')
+    }
+  } catch (e) {
+    store.toast(`镜像拉取失败：${errorText(e)}`, 'err')
+    pullingKey.value = ''
+    return
+  }
+  pullingKey.value = ''
   runImage.value = t.image
   runPrefill.value = {
     name: t.prefill.name || t.key,
@@ -150,12 +173,12 @@ function onDone(name: string) {
     </div>
 
     <div class="tpl-grid">
-      <button v-for="t in templates" :key="t.key" class="tpl-card" @click="deploy(t)">
+      <button v-for="t in templates" :key="t.key" class="tpl-card" :disabled="pullingKey === t.key" @click="deploy(t)">
         <div class="tpl-icon">{{ t.icon }}</div>
         <div class="tpl-body">
           <div class="tpl-name">{{ t.name }}</div>
           <div class="small muted">{{ t.desc }}</div>
-          <code class="tpl-image mono">{{ t.image }}</code>
+          <code class="tpl-image mono">{{ pullingKey === t.key ? '⏳ 正在拉取镜像…' : t.image }}</code>
         </div>
       </button>
     </div>
