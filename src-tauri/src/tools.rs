@@ -7,7 +7,7 @@
 //! 设计原则：与 GUI 相同的 backend 层（backend::wsl/docker/compose/migration
 //! 与 docker::client::DockerClient），保证行为一致。
 
-use crate::backend::{compose, docker as docker_backend, migration, wsl};
+use crate::backend::{compose, docker as docker_backend, migration, proxy, versions, wsl};
 use crate::docker::client::{DockerClient, PortMap, RunSpec};
 use serde_json::{json, Value};
 
@@ -61,7 +61,7 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("tag_image", "给镜像打标签（source/repo/tag）"),
     ("push_image", "推送镜像到仓库（repo/tag/username/password）"),
     ("build_image", "用 Dockerfile 构建镜像（context_dir/dockerfile/repo/tag）"),
-    ("scan_image", "Trivy 扫描镜像漏洞（image）"),
+    ("scan_image", "Trivy 扫描镜像漏洞（image）；首次需先 pull_image 拉取 trivy 镜像，未就绪时快速失败并给出指引（allow_pull=true 可自动拉取，trivy_image 可指定加速镜像）"),
     // ==================== 容器内文件浏览 ====================
     ("fs_list", "列出容器内目录文件（id/path）"),
     ("fs_read", "读取容器内文件内容（id/path，文本）"),
@@ -75,7 +75,34 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("engine_set_endpoint", "切换引擎端点（endpoint，支持 Docker Desktop TCP）"),
     ("docker_desktop_detect", "检测 Docker Desktop 安装与内部发行版"),
     ("engine_info", "查看 Docker 引擎详细信息"),
-    ("wsl_shutdown", "关闭所有 WSL 发行版（维护操作前用）"),
+    ("wsl_shutdown", "终止指定 WSL 发行版（distro，维护操作前用）"),
+    // ==================== Compose 插件与文件 ====================
+    ("compose_check", "检查发行版内是否已安装 docker compose 插件（返回 bool）"),
+    ("compose_install", "自动安装 docker compose 插件（apt docker-compose-v2，失败回退 docker-compose-plugin），返回安装日志与结果"),
+    ("compose_read_file", "读取发行版内 compose 文件内容（path）"),
+    ("compose_write_file", "写入/保存发行版内 compose 文件（path/content）"),
+    // ==================== 日志 / 容器文件传输 ====================
+    ("export_container_logs", "导出容器日志到 Windows 本地文件（id/path/tail）"),
+    ("fs_download", "下载容器内文件到 Windows 本地（id/path/dest）"),
+    ("fs_upload", "上传 Windows 本地文件到容器目录（id/dir/src）"),
+    // ==================== 代理 / 版本升级 ====================
+    ("proxy_preview", "预览镜像加速后的拉取命令（image/template）"),
+    ("versions_update_docker", "升级发行版内 Docker Engine 并返回最新版本报告（耗时较长）"),
+    ("versions_update_wsl", "升级 WSL 内核（wsl --update）并返回版本报告"),
+    // ==================== 系统安装 / 配置（破坏性，谨慎调用）====================
+    ("wsl_install", "安装 WSL（ubuntu=true 装 Ubuntu 发行版，false 仅装内核；location 可指定安装位置）"),
+    ("wsl_update", "更新 WSL 内核"),
+    ("wsl_install_at_location", "在指定位置安装 WSL 发行版（distro/location）"),
+    ("wsl_reinstall", "重装 WSL 发行版（distro/location，会清除该发行版数据，破坏性）"),
+    ("set_distro", "校验并返回目标 WSL 发行版；CLI 为无状态进程，实际切换请用 --distro 参数逐次指定"),
+    ("install_docker", "在发行版内安装 Docker Engine 并把当前用户加入 docker 组"),
+    ("fix_permission", "修复发行版内 Docker 权限（当前用户加入 docker 组）"),
+    ("configure_daemon", "配置发行版内 Docker daemon.json（TCP 2375 等）"),
+    ("create_context", "在 Windows 侧创建指向 WSL 引擎的 docker context"),
+    ("diagnostics_run", "生成脱敏的一键诊断报告（WSL/引擎/健康/版本，JSON）"),
+    // ==================== Docker Desktop 迁移 / 卸载（破坏性）====================
+    ("dd_migrate", "把 Docker Desktop 数据迁移到指定 WSL 发行版（target/tar_path）"),
+    ("dd_uninstall", "卸载 Docker Desktop（破坏性，谨慎调用）"),
 ];
 
 /// 参数的简要 schema（MCP tools/list 用，宽松 schema：对象 + 描述）。
@@ -126,7 +153,7 @@ pub fn tool_schema(name: &str) -> Value {
         "tag_image" => json!({"type":"object","required":["source","repo","tag"],"properties":{"source":{"type":"string"},"repo":{"type":"string"},"tag":{"type":"string"}}}),
         "push_image" => json!({"type":"object","required":["repo","tag"],"properties":{"repo":{"type":"string"},"tag":{"type":"string"},"username":{"type":"string"},"password":{"type":"string"}}}),
         "build_image" => json!({"type":"object","required":["context_dir","repo","tag"],"properties":{"context_dir":{"type":"string","description":"Windows 侧构建上下文目录"},"dockerfile":{"type":"string"},"repo":{"type":"string"},"tag":{"type":"string"}}}),
-        "scan_image" => json!({"type":"object","required":["image"],"properties":{"image":{"type":"string"}}}),
+        "scan_image" => json!({"type":"object","required":["image"],"properties":{"image":{"type":"string"},"trivy_image":{"type":"string","description":"trivy 镜像名，默认 aquasec/trivy:latest；国内可指定加速后的名称"},"trivy_args":{"type":"array","items":{"type":"string"},"description":"追加给 trivy 的参数，如 [\"--db-repository\",\"<可达源>\"] 用于漏洞库加速"},"allow_pull":{"type":"boolean","description":"trivy 镜像不存在时是否允许本次自动拉取（最长 15 分钟），默认 false 时快速失败并给出分步指引"}}}),
         "fs_list" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string","description":"容器内路径，如 /"}}}),
         "fs_read" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string"}}}),
         "fs_delete" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string"}}}),
@@ -138,7 +165,29 @@ pub fn tool_schema(name: &str) -> Value {
         "engine_set_endpoint" => json!({"type":"object","required":["endpoint"],"properties":{"endpoint":{"type":"string","description":"如 tcp://127.0.0.1:2375"}}}),
         "docker_desktop_detect" => json!({"type":"object","properties":{}}),
         "engine_info" => json!({"type":"object","properties":{}}),
-        "wsl_shutdown" => json!({"type":"object","properties":{}}),
+        "wsl_shutdown" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "compose_check" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "compose_install" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "compose_read_file" => json!({"type":"object","required":["path"],"properties":{"distro":{"type":"string"},"path":{"type":"string"}}}),
+        "compose_write_file" => json!({"type":"object","required":["path","content"],"properties":{"distro":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}}}),
+        "export_container_logs" => json!({"type":"object","required":["id","path"],"properties":{"id":{"type":"string"},"path":{"type":"string"},"tail":{"type":"integer"}}}),
+        "fs_download" => json!({"type":"object","required":["id","path","dest"],"properties":{"id":{"type":"string"},"path":{"type":"string"},"dest":{"type":"string"}}}),
+        "fs_upload" => json!({"type":"object","required":["id","dir","src"],"properties":{"id":{"type":"string"},"dir":{"type":"string"},"src":{"type":"string"}}}),
+        "proxy_preview" => json!({"type":"object","required":["image","template"],"properties":{"image":{"type":"string"},"template":{"type":"string","description":"如 docker.m.daocloud.io/library/{image}"}}}),
+        "versions_update_docker" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "versions_update_wsl" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "wsl_install" => json!({"type":"object","properties":{"ubuntu":{"type":"boolean"},"location":{"type":"string"}}}),
+        "wsl_update" => json!({"type":"object","properties":{}}),
+        "wsl_install_at_location" => json!({"type":"object","required":["distro","location"],"properties":{"distro":{"type":"string"},"location":{"type":"string"}}}),
+        "wsl_reinstall" => json!({"type":"object","required":["distro"],"properties":{"distro":{"type":"string"},"location":{"type":"string"}}}),
+        "set_distro" => json!({"type":"object","required":["distro"],"properties":{"distro":{"type":"string"}}}),
+        "install_docker" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "fix_permission" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "configure_daemon" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "create_context" => json!({"type":"object","properties":{}}),
+        "diagnostics_run" => json!({"type":"object","properties":{"distro":{"type":"string"}}}),
+        "dd_migrate" => json!({"type":"object","required":["target","tar_path"],"properties":{"target":{"type":"string"},"tar_path":{"type":"string"}}}),
+        "dd_uninstall" => json!({"type":"object","properties":{}}),
         _ => json!({"type":"object","properties":{}}),
     }
 }
@@ -161,6 +210,11 @@ fn arg_str(args: &Value, key: &str) -> Option<String> {
 
 fn arg_bool(args: &Value, key: &str) -> bool {
     args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// CLI 无 AppState，取 Windows 当前用户名（与 AppState::new 一致）。
+fn win_user() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into())
 }
 
 /// 把参数包成 shell 单引号字面量，避免注入（单引号用 '\'' 转义）。
@@ -560,7 +614,7 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
                 push("error", "api_unreachable", format!("引擎 API 不可达（{}）", docker_backend::ENGINE_HTTP), "确认引擎已启动、端点正确；若有 Docker Desktop 可切换端点".into());
             }
             if !compose_ok && !distro.is_empty() {
-                push("warn", "compose_missing", "未检测到 docker compose 插件".into(), "在应用 Compose 页面点击一键安装（apt-get install docker-compose-v2）".into());
+                push("warn", "compose_missing", "未检测到 docker compose 插件".into(), "调用 compose_install 工具（或 CLI: wsldock-cli compose-install）自动安装，GUI 也可在 Compose 页面点一键安装".into());
             }
             if dd.app_installed || dd.engine_distro_exists {
                 push("info", "docker_desktop_found", "检测到 Docker Desktop 安装痕迹".into(), "如需连接其引擎，可在系统页切换端点".into());
@@ -713,7 +767,26 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
             client().build_image(&context, &df, &repo, &tag, |l| { log.push_str(l); log.push('\n') })?;
             Ok(format!("镜像 {}:{} 构建完成\n{}", repo, tag, log.trim()))
         }
-        "scan_image" => to_json(&client().image_scan_vulnerabilities(&arg_str(&args, "image").ok_or("缺少 image")?)),
+        "scan_image" => {
+            let image = arg_str(&args, "image").ok_or("缺少 image")?;
+            let trivy = arg_str(&args, "trivy_image").unwrap_or_else(|| "aquasec/trivy:latest".into());
+            let c = client();
+            // 预检：首次扫描要拉约 500MB 的 trivy 镜像，pull_image 会阻塞最长 15 分钟，
+            // AI 同步调用会长时间无响应。默认快速失败并给出分步指引，显式 allow_pull 才自动拉取。
+            if c.inspect_image(&trivy).is_err() {
+                if !arg_bool(&args, "allow_pull") {
+                    return Err(format!(
+                        "扫描前置条件未满足：本地没有 trivy 镜像 {}。首次使用需拉取约 500MB 镜像，可能很慢。请分步操作：1) 可选 proxy_set 配置国内加速；2) pull_image 拉取 \"{}\"；3) 再调用 scan_image。也可传 allow_pull=true 让本次自动拉取（最长 15 分钟），或用 trivy_image 指定已存在的加速镜像名。",
+                        trivy, trivy
+                    ));
+                }
+                c.pull_image(&trivy).map_err(|e| format!("拉取 trivy 镜像 {} 失败: {}", trivy, e))?;
+            }
+            let extra: Vec<String> = args.get("trivy_args").and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            to_json(&c.image_scan_vulnerabilities_with(&image, &trivy, &extra))
+        }
 
         // ==================== 容器内文件浏览 ====================
         "fs_list" => to_json(&client().container_fs_list(
@@ -785,6 +858,204 @@ pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
             let out = wsl::shutdown_distro(&distro);
             if out.success { Ok(format!("WSL 发行版 {} 已关闭", distro)) }
             else { Err(format!("关闭发行版失败: {}", out.combined().trim())) }
+        }
+
+        // ==================== Compose 插件与文件 ====================
+        "compose_check" => {
+            let distro = distro_of(&args);
+            Ok(serde_json::to_string_pretty(&json!({
+                "distro": distro,
+                "compose_available": compose::compose_available(&distro),
+            })).map_err(|e| e.to_string())?)
+        }
+        "compose_install" => {
+            let distro = distro_of(&args);
+            if compose::compose_available(&distro) {
+                return Ok(format!("发行版 {} 已安装 docker compose 插件，无需安装", distro));
+            }
+            let mut log = String::new();
+            let out = compose::install_compose_plugin(&distro, |l| { log.push_str(l); log.push('\n'); });
+            let available = compose::compose_available(&distro);
+            Ok(serde_json::to_string_pretty(&json!({
+                "distro": distro,
+                "success": out.success && available,
+                "compose_available": available,
+                "output": out.combined().trim(),
+                "log": log.trim(),
+            })).map_err(|e| e.to_string())?)
+        }
+        "compose_read_file" => {
+            let distro = distro_of(&args);
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            compose::read_compose_file(&distro, &path)
+        }
+        "compose_write_file" => {
+            let distro = distro_of(&args);
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let content = arg_str(&args, "content").ok_or("缺少 content")?;
+            compose::write_compose_file(&distro, &path, &content)
+                .map(|_| format!("已保存 {} ({} 字节)", path, content.len()))
+        }
+        // ==================== 日志 / 容器文件传输 ====================
+        "export_container_logs" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let tail = args.get("tail").and_then(|v| v.as_u64()).unwrap_or(200) as u32;
+            let logs = client().container_logs(&id, tail, true)?;
+            std::fs::write(&path, logs.as_bytes()).map_err(|e| format!("写入文件失败: {}", e))?;
+            Ok(format!("已导出 {} 字节到 {}", logs.len(), path))
+        }
+        "fs_download" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let path = arg_str(&args, "path").ok_or("缺少 path")?;
+            let dest = arg_str(&args, "dest").ok_or("缺少 dest")?;
+            let data = client().container_fs_read(&id, &path)?;
+            std::fs::write(&dest, &data).map_err(|e| format!("写入本地文件失败: {}", e))?;
+            Ok(format!("已下载 {} 字节到 {}", data.len(), dest))
+        }
+        "fs_upload" => {
+            let id = arg_str(&args, "id").ok_or("缺少 id")?;
+            let dir = arg_str(&args, "dir").ok_or("缺少 dir")?;
+            let src = arg_str(&args, "src").ok_or("缺少 src")?;
+            let data = std::fs::read(&src).map_err(|e| format!("读取本地文件失败: {}", e))?;
+            let filename = std::path::Path::new(&src).file_name()
+                .map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            client().container_fs_write(&id, &dir, &filename, &data)?;
+            Ok(format!("已上传 {} -> {}/{} ({} 字节)", src, dir, filename, data.len()))
+        }
+        // ==================== 代理 / 版本升级 ====================
+        "proxy_preview" => {
+            let image = arg_str(&args, "image").ok_or("缺少 image")?;
+            let template = arg_str(&args, "template").ok_or("缺少 template")?;
+            Ok(proxy::apply_prefix(&image, &template))
+        }
+        "versions_update_docker" => {
+            let distro = distro_of(&args);
+            let out = versions::update_docker(&distro);
+            let report = versions::check_versions(&distro);
+            Ok(serde_json::to_string_pretty(&json!({
+                "success": out.success,
+                "output": out.combined().trim(),
+                "versions": report,
+            })).map_err(|e| e.to_string())?)
+        }
+        "versions_update_wsl" => {
+            let distro = distro_of(&args);
+            let out = versions::update_wsl();
+            let report = versions::check_versions(&distro);
+            Ok(serde_json::to_string_pretty(&json!({
+                "success": out.success,
+                "output": out.combined().trim(),
+                "versions": report,
+            })).map_err(|e| e.to_string())?)
+        }
+        // ==================== 系统安装 / 配置 ====================
+        "wsl_install" => {
+            let ubuntu = arg_bool(&args, "ubuntu");
+            let location = arg_str(&args, "location");
+            let out = match (ubuntu, &location) {
+                (true, Some(loc)) if !loc.is_empty() => migration::install_wsl_at_location("Ubuntu", loc),
+                (true, _) => wsl::install_wsl_with_ubuntu(),
+                (false, _) => wsl::install_wsl_core(),
+            };
+            if out.success { Ok(format!("WSL 安装完成\n{}", out.combined().trim())) }
+            else { Err(format!("WSL 安装失败: {}", out.combined().trim())) }
+        }
+        "wsl_update" => {
+            let out = wsl::update_wsl();
+            if out.success { Ok(format!("WSL 内核更新完成\n{}", out.combined().trim())) }
+            else { Err(format!("WSL 更新失败: {}", out.combined().trim())) }
+        }
+        "wsl_install_at_location" => {
+            let distro = arg_str(&args, "distro").ok_or("缺少 distro")?;
+            let location = arg_str(&args, "location").ok_or("缺少 location")?;
+            let out = migration::install_wsl_at_location(&distro, &location);
+            if out.success { Ok(format!("发行版 {} 已安装到 {}\n{}", distro, location, out.combined().trim())) }
+            else { Err(format!("安装失败: {}", out.combined().trim())) }
+        }
+        "wsl_reinstall" => {
+            let distro = arg_str(&args, "distro").ok_or("缺少 distro")?;
+            let location = arg_str(&args, "location").unwrap_or_default();
+            let mut log = String::new();
+            let out = migration::reinstall_wsl(&distro, &location, |l| { log.push_str(l); log.push('\n'); });
+            if out.success { Ok(format!("发行版 {} 重装完成\n{}", distro, out.combined().trim())) }
+            else { Err(format!("重装失败: {}\n{}", out.combined().trim(), log.trim())) }
+        }
+        "set_distro" => {
+            let distro = arg_str(&args, "distro").ok_or("缺少 distro")?;
+            let list = wsl::list_distros();
+            let exists = list.iter().any(|d| d.name.eq_ignore_ascii_case(&distro));
+            Ok(serde_json::to_string_pretty(&json!({
+                "distro": distro,
+                "exists": exists,
+                "available": list.iter().map(|d| &d.name).collect::<Vec<_>>(),
+                "note": "CLI 为无状态进程，无法持久切换；请对每次调用使用 --distro 参数指定发行版",
+            })).map_err(|e| e.to_string())?)
+        }
+        "install_docker" => {
+            let distro = distro_of(&args);
+            let out = docker_backend::install_docker(&distro, |_| {});
+            if !out.success { return Err(format!("安装 Docker 失败: {}", out.combined().trim())); }
+            let grp = docker_backend::add_user_to_docker_group(&distro, &win_user());
+            Ok(format!("Docker 安装完成\n{}\n用户组: {}", out.combined().trim(), grp.combined().trim()))
+        }
+        "fix_permission" => {
+            let distro = distro_of(&args);
+            let out = docker_backend::fix_permission(&distro, &win_user());
+            if out.success { Ok(format!("权限修复完成\n{}", out.combined().trim())) }
+            else { Err(format!("权限修复失败: {}", out.combined().trim())) }
+        }
+        "configure_daemon" => {
+            let distro = distro_of(&args);
+            let out = docker_backend::configure_daemon(&distro);
+            if out.success { Ok(format!("daemon.json 配置完成\n{}", out.combined().trim())) }
+            else { Err(format!("配置失败: {}", out.combined().trim())) }
+        }
+        "create_context" => {
+            let out = docker_backend::create_windows_context();
+            if out.success { Ok(format!("docker context 创建完成\n{}", out.combined().trim())) }
+            else { Err(format!("创建 context 失败: {}", out.combined().trim())) }
+        }
+        "diagnostics_run" => {
+            let distro = distro_of(&args);
+            let user = win_user();
+            let c = client();
+            let api_online = c.ping().unwrap_or(false);
+            let info = c.info().ok();
+            let h = docker_backend::health_check(&distro, &user);
+            Ok(serde_json::to_string_pretty(&json!({
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "wsl_version": wsl::wsl_version_text(),
+                "distros": wsl::list_distros(),
+                "distro": distro,
+                "user": user,
+                "docker_cli_version": h.docker_version,
+                "engine_version": info.as_ref().map(|i| i.server_version.clone()).unwrap_or_default(),
+                "api_endpoint": docker_backend::ENGINE_HTTP,
+                "api_ping": api_online,
+                "health": {
+                    "distro_installed": h.distro_installed,
+                    "docker_installed": h.docker_installed,
+                    "engine_running": h.engine_running,
+                    "user_in_group": h.user_in_group,
+                    "tcp_ready": h.tcp_ready,
+                }
+            })).map_err(|e| e.to_string())?)
+        }
+        // ==================== Docker Desktop 迁移 / 卸载 ====================
+        "dd_migrate" => {
+            let target = arg_str(&args, "target").ok_or("缺少 target")?;
+            let tar_path = arg_str(&args, "tar_path").ok_or("缺少 tar_path")?;
+            let mut log = String::new();
+            let out = migration::migrate_docker_data(migration::DD_DATA_DISTRO, &target, &tar_path, |l| { log.push_str(l); log.push('\n'); });
+            if out.success { Ok(format!("Docker Desktop 数据已迁移到 {}\n{}", target, out.combined().trim())) }
+            else { Err(format!("迁移失败: {}\n{}", out.combined().trim(), log.trim())) }
+        }
+        "dd_uninstall" => {
+            let mut log = String::new();
+            let out = migration::uninstall_docker_desktop(|l| { log.push_str(l); log.push('\n'); });
+            if out.success { Ok(format!("Docker Desktop 已卸载\n{}", out.combined().trim())) }
+            else { Err(format!("卸载失败: {}\n{}", out.combined().trim(), log.trim())) }
         }
 
         _ => Err(format!(

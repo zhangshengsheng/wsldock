@@ -1310,14 +1310,24 @@ impl DockerClient {
     /// 首次使用自动拉取 trivy 镜像，扫描在容器内完成（挂载 docker.sock），免宿主安装。
     /// 首次扫描 trivy 需联网下载漏洞库（ghcr.io），可能耗时数分钟。
     pub fn image_scan_vulnerabilities(&self, image: &str) -> Result<serde_json::Value, String> {
+        self.image_scan_vulnerabilities_with(image, "aquasec/trivy:latest", &[])
+    }
+
+    /// 与上面相同，但允许指定 trivy 镜像（可用国内加速后的镜像名）与额外 trivy 参数
+    /// （如 --db-repository 指向可访问的漏洞库源）。
+    /// 调用方应先确保该镜像已在本地，否则 pull_image 会阻塞最长 15 分钟。
+    pub fn image_scan_vulnerabilities_with(&self, image: &str, trivy_image: &str, extra_args: &[String]) -> Result<serde_json::Value, String> {
         let image = image.trim().to_string();
         if image.is_empty() {
             return Err("镜像名为空".to_string());
         }
+        let trivy = trivy_image.trim();
+        if trivy.is_empty() {
+            return Err("trivy 镜像名为空".to_string());
+        }
         let client = self.http_with_timeout(Duration::from_secs(1800))?;
 
         // 1) 确保 trivy 镜像存在（pull_image 自带 15 分钟超时与代理前缀）
-        let trivy = "aquasec/trivy:latest";
         let probe = client
             .get(self.url(&format!("/images/{}/json", trivy)))
             .send()
@@ -1327,9 +1337,13 @@ impl DockerClient {
         }
 
         // 2) 创建一次性扫描容器
+        let mut cmd: Vec<String> = vec!["image", "--format", "json", "--quiet", "--timeout", "30m"]
+            .into_iter().map(String::from).collect();
+        cmd.extend(extra_args.iter().cloned());
+        cmd.push(image.clone());
         let body = serde_json::json!({
             "Image": trivy,
-            "Cmd": ["image", "--format", "json", "--quiet", "--timeout", "30m", image],
+            "Cmd": cmd,
             "HostConfig": {
                 "AutoRemove": false,
                 "Binds": ["/var/run/docker.sock:/var/run/docker.sock"],
@@ -1386,8 +1400,10 @@ impl DockerClient {
 
         // 5) 解析结果：Results[].Vulnerabilities 按严重级别计数，明细截断到 200 条
         let v: serde_json::Value = serde_json::from_str(output.trim()).map_err(|e| {
-            let head: String = output.trim().chars().take(300).collect();
-            format!("解析 trivy 输出失败: {}（输出开头：{}）", e, head)
+            // trivy 失败时输出的是 FATAL 日志而非 JSON，必须把原始输出带出来，
+            // 否则只报 "trailing characters"，AI/用户看不到漏洞库下载失败等真实原因。
+            let head: String = output.trim().chars().take(600).collect();
+            format!("解析 trivy 输出失败: {}。trivy 原始输出：{}", e, head)
         })?;
         let mut counts = std::collections::BTreeMap::<String, u64>::new();
         let mut total = 0u64;

@@ -106,7 +106,12 @@ pub fn apply_prefix(image: &str, template: &str) -> String {
     if !is_official {
         return normalized.to_string();
     }
-    template.replace("{image}", &target)
+    let mut result = template.replace("{image}", &target);
+    // 模板本身已写 library/ 时，避免与官方镜像自动补全的 library/ 叠加成 library/library/
+    if target.starts_with("library/") {
+        result = result.replace("library/library/", "library/");
+    }
+    result
 }
 
 /// 读取当前 registry-mirrors 配置

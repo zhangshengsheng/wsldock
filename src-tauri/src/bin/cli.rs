@@ -120,6 +120,20 @@ fn print_help() {
     println!("  selftest [--mode read|write]  一键自检，返回结构化 PASS/FAIL 报告");
     println!("  doctor                        环境诊断，输出问题清单与修复建议");
     println!("  probe <tool> '<json参数>'     探测单个工具，返回 ok/耗时/结果");
+    println!("  diagnostics                   生成脱敏的一键诊断报告");
+    println!("\nCompose 插件 / 文件 / 传输:");
+    println!("  compose-check / compose-install [--distro D]");
+    println!("  compose-read <路径> / compose-write <路径> --content '<内容>'");
+    println!("  export-logs <容器> --path <文件> [--tail N]");
+    println!("  fs-download <容器> <容器内路径> --dest <本地文件>");
+    println!("  fs-upload <容器> <目录> --src <本地文件>");
+    println!("  proxy-preview <镜像> --template '<前缀模板>'");
+    println!("\n系统 / 维护（部分为破坏性操作）:");
+    println!("  install-docker / fix-permission / configure-daemon / create-context");
+    println!("  versions-update-docker / versions-update-wsl [--distro D]");
+    println!("  wsl-install [--ubuntu] [--location L] / wsl-update");
+    println!("  wsl-install-at <发行版> <位置> / wsl-reinstall <发行版>");
+    println!("  set-distro <发行版> / dd-migrate <目标> <tar> / dd-uninstall");
     println!("\n  mcp                        启动 MCP server（AI 接入）");
     println!("\n全局:  --json  以 JSON 输出（ps/images/networks/volumes/distros/df 等）");
 }
@@ -166,6 +180,15 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             "--endpoint" => { i += 1; j.insert("endpoint".into(), serde_json::Value::String(rest.get(i).ok_or("--endpoint 缺参数")?.clone())); }
             "--mirrors" => { i += 1; let arr: Vec<serde_json::Value> = rest.get(i).ok_or("--mirrors 缺参数")?.split(',').filter(|s| !s.is_empty()).map(|s| s.into()).collect(); j.insert("mirrors".into(), serde_json::Value::Array(arr)); }
             "--prefix" => { i += 1; j.insert("prefix".into(), serde_json::Value::String(rest.get(i).ok_or("--prefix 缺参数")?.clone())); }
+            "--template" => { i += 1; j.insert("template".into(), serde_json::Value::String(rest.get(i).ok_or("--template 缺参数")?.clone())); }
+            "--content" => { i += 1; j.insert("content".into(), serde_json::Value::String(rest.get(i).ok_or("--content 缺参数")?.clone())); }
+            "--dest" => { i += 1; j.insert("dest".into(), serde_json::Value::String(rest.get(i).ok_or("--dest 缺参数")?.clone())); }
+            "--src" => { i += 1; j.insert("src".into(), serde_json::Value::String(rest.get(i).ok_or("--src 缺参数")?.clone())); }
+            "--dir" => { i += 1; j.insert("dir".into(), serde_json::Value::String(rest.get(i).ok_or("--dir 缺参数")?.clone())); }
+            "--location" => { i += 1; j.insert("location".into(), serde_json::Value::String(rest.get(i).ok_or("--location 缺参数")?.clone())); }
+            "--target" => { i += 1; j.insert("target".into(), serde_json::Value::String(rest.get(i).ok_or("--target 缺参数")?.clone())); }
+            "--tar-path" => { i += 1; j.insert("tar_path".into(), serde_json::Value::String(rest.get(i).ok_or("--tar-path 缺参数")?.clone())); }
+            "--ubuntu" => { j.insert("ubuntu".into(), true.into()); }
             "--no-start" => { j.insert("start".into(), false.into()); }
             "--" => { pos.extend(rest[i + 1..].iter().map(|s| s.to_string())); break; }
             other => pos.push(other.to_string()),
@@ -278,6 +301,70 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             }
             ("probe_tool", "")
         }
+        // ---- Compose 插件与文件 ----
+        "compose-check" => ("compose_check", ""),
+        "compose-install" => ("compose_install", ""),
+        "compose-read" => {
+            if j.get("path").is_none() { j.insert("path".into(), pos.first().ok_or("缺少 compose 文件路径")?.clone().into()); }
+            ("compose_read_file", "")
+        }
+        "compose-write" => {
+            if j.get("path").is_none() { j.insert("path".into(), pos.first().ok_or("缺少 compose 文件路径")?.clone().into()); }
+            ("compose_write_file", "")
+        }
+        // ---- 日志 / 容器文件传输 ----
+        "export-logs" => {
+            j.insert("id".into(), pos.first().ok_or("缺少容器 ID/名称")?.clone().into());
+            ("export_container_logs", "")
+        }
+        "fs-download" => {
+            j.insert("id".into(), pos.first().ok_or("缺少容器 ID/名称")?.clone().into());
+            j.insert("path".into(), pos.get(1).ok_or("缺少容器内文件路径")?.clone().into());
+            ("fs_download", "")
+        }
+        "fs-upload" => {
+            j.insert("id".into(), pos.first().ok_or("缺少容器 ID/名称")?.clone().into());
+            if j.get("dir").is_none() { j.insert("dir".into(), pos.get(1).ok_or("缺少目标目录")?.clone().into()); }
+            ("fs_upload", "")
+        }
+        // ---- 代理 / 版本升级 / 诊断 ----
+        "proxy-preview" => {
+            j.insert("image".into(), pos.first().ok_or("缺少镜像名")?.clone().into());
+            if j.get("template").is_none() {
+                if let Some(p) = j.get("prefix").cloned() { j.insert("template".into(), p); }
+            }
+            ("proxy_preview", "")
+        }
+        "versions-update-docker" => ("versions_update_docker", ""),
+        "versions-update-wsl" => ("versions_update_wsl", ""),
+        "diagnostics" => ("diagnostics_run", ""),
+        // ---- 系统安装 / 配置 ----
+        "wsl-install" => ("wsl_install", ""),
+        "wsl-update" => ("wsl_update", ""),
+        "install-docker" => ("install_docker", ""),
+        "fix-permission" => ("fix_permission", ""),
+        "configure-daemon" => ("configure_daemon", ""),
+        "create-context" => ("create_context", ""),
+        "set-distro" => {
+            j.insert("distro".into(), pos.first().ok_or("缺少发行版名")?.clone().into());
+            ("set_distro", "")
+        }
+        "wsl-install-at" => {
+            j.insert("distro".into(), pos.first().ok_or("缺少发行版名")?.clone().into());
+            if j.get("location").is_none() { j.insert("location".into(), pos.get(1).ok_or("缺少安装位置")?.clone().into()); }
+            ("wsl_install_at_location", "")
+        }
+        "wsl-reinstall" => {
+            j.insert("distro".into(), pos.first().ok_or("缺少发行版名")?.clone().into());
+            ("wsl_reinstall", "")
+        }
+        // ---- Docker Desktop 迁移 / 卸载 ----
+        "dd-migrate" => {
+            if j.get("target").is_none() { j.insert("target".into(), pos.first().ok_or("缺少目标发行版")?.clone().into()); }
+            if j.get("tar_path").is_none() { j.insert("tar_path".into(), pos.get(1).ok_or("缺少 tar 路径")?.clone().into()); }
+            ("dd_migrate", "")
+        }
+        "dd-uninstall" => ("dd_uninstall", ""),
         other => return Err(format!("未知子命令 {}（help 查看用法）", other)),
     };
 

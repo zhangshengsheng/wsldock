@@ -86,7 +86,16 @@ pub fn read_compose_file(distro: &str, path: &str) -> Result<String, String> {
 }
 
 /// 保存 compose 文件（写）。内容经 base64 传输。
+/// 路径为发行版内路径：Windows 盘符路径（如 C:/...）在 WSL 内会被当成相对目录，
+/// 静默创建出畸形目录写错位置（Git Bash 的 MSYS 路径转换常导致此问题），故显式拒绝。
 pub fn write_compose_file(distro: &str, path: &str, content: &str) -> Result<(), String> {
+    let bytes = path.trim().as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!(
+            "compose 文件路径必须是发行版内路径（如 /home/user/compose.yaml），收到 Windows 路径: {}。若从 Git Bash 传参，请以 MSYS_NO_PATHCONV=1 运行或用 JSON 参数调用",
+            path
+        ));
+    }
     let b64 = encode_base64(content.as_bytes());
     let dir = match path.rfind('/') {
         Some(p) => &path[..p],

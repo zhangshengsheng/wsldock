@@ -55,9 +55,11 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 
 ## CLI 与 MCP（供脚本 / AI 调用）
 
-全部功能封装为 58 个工具（CLI 与 MCP 共用同一执行核心 `tools.rs`），随 MSI 附带 `wsldock-cli.exe`。覆盖容器（创建/启动/查看/复制/编辑/重命名/提交/导出/删除）、镜像（下载/详情/打标签/导入/导出/推送/构建/扫描）、网络与卷、Compose、WSL/引擎、镜像代理、测试诊断全流程。
+全部功能封装为 80 个工具（CLI 与 MCP 共用同一执行核心 `tools.rs`），随 MSI 附带 `wsldock-cli.exe`。覆盖容器（创建/启动/查看/复制/编辑/重命名/提交/导出/删除）、镜像（下载/详情/打标签/导入/导出/推送/构建/扫描）、网络与卷、Compose（项目 + 插件安装 + 文件读写）、容器内文件浏览/上传/下载、日志导出、WSL/引擎安装配置与版本升级、Docker Desktop 迁移/卸载、镜像代理、测试诊断全流程。
 
 > CLI 会自动为 WSL 发行版建立保活会话并等待引擎就绪，避免 WSL2 空闲回收导致命令间引擎掉线。`commit` 走 WSL 内 docker CLI（unix socket），兼容 Docker 29 对 TCP 端点的限制。
+>
+> 与 GUI 的 90 个 Tauri 命令对照：除日志跟随、事件流、交互式终端这类需要长连接的流式接口外，其余功能均有对应工具。`wsl-install`、`wsl-reinstall`、`dd-uninstall` 等为破坏性操作，AI 调用前应确认。
 
 ```bash
 wsldock-cli status                          # 状态
@@ -100,7 +102,14 @@ wsldock-cli inspect-image alpine
 wsldock-cli tag alpine --repo myimg --tag latest
 wsldock-cli export-image alpine --path D:/images/alpine.tar
 wsldock-cli load D:/images/alpine.tar
-wsldock-cli scan alpine                             # Trivy 漏洞扫描（较慢）
+wsldock-cli scan alpine                             # Trivy 漏洞扫描（首次需先准备 trivy 镜像）
+# 首次扫描：避免同步阻塞 15 分钟拉取，分步执行（AI 同样适用）
+wsldock-cli pull docker.m.daocloud.io/aquasec/trivy:latest   # 或用 proxy_set 配置加速后 pull aquasec/trivy:latest
+wsldock-cli call scan_image '{"image":"alpine","trivy_image":"docker.m.daocloud.io/aquasec/trivy:latest"}'
+# 漏洞库源不可达时（常见 FATAL: failed to download vulnerability DB），
+# 实测国内可用：DaoCloud 的 trivy-db 镜像（alpine 扫描返回 {"total":0,"vulns":[]}）
+wsldock-cli call scan_image '{"image":"alpine","trivy_image":"docker.m.daocloud.io/aquasec/trivy:latest","trivy_args":["--db-repository","docker.m.daocloud.io/aquasec/trivy-db:2"]}'
+# 未就绪时 scan_image 会快速失败并给出分步指引；显式 allow_pull=true 才自动拉取
 
 # 网络与卷
 wsldock-cli net-create mynet && wsldock-cli net-rm mynet
@@ -109,6 +118,22 @@ wsldock-cli vol-create myvol && wsldock-cli vol-rm myvol
 # 代理 / 系统
 wsldock-cli proxy get && wsldock-cli proxy set --mirrors https://docker.m.daocloud.io
 wsldock-cli proxy test && wsldock-cli versions-check && wsldock-cli info
+
+# Compose 插件与文件、日志/文件传输
+wsldock-cli compose-check && wsldock-cli compose-install   # 自动安装 docker compose 插件
+wsldock-cli compose-read /opt/app/docker-compose.yml
+wsldock-cli compose-write /opt/app/docker-compose.yml --content 'services: {}'
+wsldock-cli export-logs web --path D:/logs/web.log --tail 200
+wsldock-cli fs-download web /etc/hostname --dest D:/tmp/hostname
+wsldock-cli fs-upload web /tmp --src D:/tmp/upload.txt
+wsldock-cli proxy-preview nginx --template 'docker.m.daocloud.io/{image}'
+wsldock-cli diagnostics                                     # 脱敏诊断报告
+
+# 系统安装 / 维护（部分为破坏性操作，执行前确认）
+wsldock-cli install-docker && wsldock-cli fix-permission && wsldock-cli configure-daemon
+wsldock-cli create-context && wsldock-cli versions-update-docker
+wsldock-cli wsl-install --ubuntu && wsldock-cli wsl-update
+wsldock-cli set-distro Ubuntu                               # 校验发行版；逐次用 --distro 指定
 ```
 
 ## 构建与打包
