@@ -51,7 +51,7 @@
       "endpoints": [
         "https://github.com/zhangshengsheng/wsldock/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1MEEwRUY1NjkxRkE1NzUKUldSMXBSOXA5UTRLWlRoOVF3aFZDajNjaVk0NEoyR2R1SEsvWDhsb2E1SWJzc3I3aHVZazR1aHYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVENDA3NjEwQUMwQjI4Q0MKUldUTUtBdXNFSFpBN1ZNWGh4WjlkZS9RQmo4RDZ2bkxFNUVFc3l2eHhreU56TUptWWZRcWxpS04K",
       "windows": {
         "installMode": "passive"
       }
