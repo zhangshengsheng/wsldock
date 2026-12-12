@@ -63,6 +63,19 @@ const ICONS: Record<string, string> = {
   filter: '<path d="M3 5h18l-7 8v5.5L10 21v-8Z"/>',
   broom: '<path d="m19 3-7 7"/><path d="M12 10 5.5 16.5a4.6 4.6 0 0 0 6.5 6.5c3-3 3.5-6 2.5-9.5"/><path d="m14 15 5-5"/>',
   chevD: '<path d="m6 9 6 6 6-6"/>',
+  // 模板与状态扩展
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
+  zap: '<path d="M13 2 4.5 13.5h6L11 22l8.5-11.5h-6Z"/>',
+  database: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  leaf: '<path d="M11 20A7 7 0 0 1 4 13c0-5 5-9 16-9 0 11-4 16-9 16Z"/><path d="M4 21c2-6 6-10 12-13"/>',
+  shield: '<path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10Z"/>',
+  package: '<path d="M21 8v8a2 2 0 0 1-1 1.73l-7 4a2 2 0 0 1-2 0l-7-4A2 2 0 0 1 3 16V8a2 2 0 0 1 1-1.73l7-4a2 2 0 0 1 2 0l7 4A2 2 0 0 1 21 8Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 12v10"/>',
+  git: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7"/><path d="M8.5 18H14a2 2 0 0 0 2-2v-2"/><path d="M8.5 6H14a2 2 0 0 1 2 2v2"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  activity: '<path d="M3 12h4l2.5-7 5 14L17 12h4"/>',
+  cloud: '<path d="M17.5 19a4.5 4.5 0 0 0 .3-9 6 6 0 0 0-11.6 1.6A3.8 3.8 0 0 0 7 19Z"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
 }
 
 const path = () => ICONS[props.name] || ICONS.dashboard

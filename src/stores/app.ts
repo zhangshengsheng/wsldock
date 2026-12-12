@@ -13,7 +13,8 @@ export const useAppStore = defineStore('app', () => {
   const health = ref<HealthReport | null>(null)
   const engineInfo = ref<Record<string, unknown> | null>(null)
   const distros = ref<Distro[]>([])
-  const dark = ref(false)
+  // 深色为默认主题；用户手动切换后记住选择
+  const dark = ref(localStorage.getItem('wsldock_theme') !== 'light')
   const loading = ref(false)
   const lastError = ref('')
   const tasks = ref<Task[]>([])

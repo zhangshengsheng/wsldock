@@ -145,24 +145,46 @@ npm run build                 # 前端类型检查 + 打包资源
 npx tauri build --no-bundle   # 仅 exe
 # 产物：src-tauri/target/release/wsldock.exe
 
-npx tauri build               # exe + MSI 安装包
-# 产物：src-tauri/target/release/bundle/msi/wsldock_0.2.1_x64_zh-CN.msi
+npx tauri build               # exe + MSI 安装包（含自动更新产物）
+# 产物：src-tauri/target/release/bundle/msi/wsldock_1.0.0_x64_zh-CN.msi
+# 更新签名：同目录下的 wsldock_1.0.0_x64_zh-CN.msi.sig（需配置签名私钥）
 ```
 
-`tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`。
+`tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`，
+`bundle.createUpdaterArtifacts` 为 `true`（正式版需要签名私钥，见下文）。
 
-### GitHub 自动构建
+### GitHub 自动构建与正式发布
 
 `.github/workflows/build.yml` 已配置 CI：
 
 - **push 到 main / PR**：Windows runner 自动执行前端类型检查 + Tauri 构建，产物（MSI + exe）上传到 Actions Artifacts
-- **打 `v*` 标签**（如 `v0.3.0`）：额外自动创建 GitHub Release 并附带 MSI 安装包
+- **打 `v*` 标签**（如 `v1.0.0`）：额外构建签名更新包、生成 `latest.json`，并创建 GitHub Release
+
+正式版发布前，需要在仓库 **Settings → Secrets and variables → Actions** 添加更新签名私钥：
+
+| Secret | 内容 |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | `%USERPROFILE%\.tauri\wsldock.key` 或项目 `.tauri/wsldock.key` 的**完整内容** |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 私钥密码（生成时未设置密码则留空/不添加） |
 
 本地打标签发布：
 
 ```bash
-git tag v0.3.0 && git push origin v0.3.0   # 推送后 CI 自动出 Release
+git tag v1.0.0 && git push origin v1.0.0   # 推送后 CI 自动出 Release + latest.json
 ```
+
+> 私钥与公钥必须成对：公钥已写入 `tauri.conf.json` 的 `plugins.updater.pubkey`。
+> 更换密钥后，旧版本应用将无法校验新更新包，需重新安装一次新版本。
+
+### 自动更新
+
+- 应用启动后静默检查 GitHub Releases 的 `latest.json`（可在「设置 → 版本与更新」关闭）
+- 发现新版本时顶栏出现更新入口，支持下载进度、安装、重启生效
+- 更新包经 minisign 签名校验，下载地址与签名均来自 `latest.json`
+- 发布地址：`https://github.com/zhangshengsheng/wsldock/releases/latest/download/latest.json`
+
+本地验证更新功能时，可临时清空 `tauri.conf.json` 中的 `plugins.updater.endpoints`（或指向本地文件），
+并用 `npx tauri build` + 手动安装两个相邻版本进行测试。
 
 ### 离线 / 受限网络下的打包
 
@@ -179,7 +201,7 @@ Tauri 首次打包会从 GitHub 下载 WiX（MSI）与 NSIS（exe 安装器）�
 - **NSIS 还需要 `nsis_tauri_utils.zip` 里的插件 DLL**，该文件常被 Windows Defender 判为病毒而拦截
   （未签名误报），受限网络下建议只打 MSI。
 - 打包时若出现 `Failed to add bundler type to the binary: __TAURI_BUNDLE_TYPE variable not found`
-  警告，仅影响 updater 插件，本项目未使用，可忽略。
+  警告，说明当前 exe 不是通过 bundler 生成的，自动更新将不可用；正式发布请使用完整 `tauri build`。
 
 
 ## 工作原理
@@ -203,7 +225,7 @@ Tauri 首次打包会从 GitHub 下载 WiX（MSI）与 NSIS（exe 安装器）�
 - V0.1 现有功能稳定化 ✅
 - V0.2 迁移与数据安全 ✅
 - V0.3 管理能力补齐（容器详情、实时日志 follow、网络/卷 CRUD、Compose up/down）— 部分规划
-- V0.4 开发者体验（镜像构建、资源监控、托盘）— 规划（Exec 终端已提前在 V0.2 实现 ✅）
-- V1.0 桌面替代目标（多连接、安全 Bridge、备份恢复、完整诊断）— 规划
+- V0.4 开发者体验（镜像构建、资源监控、托盘）— 规划（Exec 终端已提前实现 ✅）
+- V1.0 桌面替代目标 ✅ 正式发布：自动更新、深色专业界面、导航重组、完整诊断
 
 > 标注"规划"的能力尚未实现，界面中以说明文字呈现，不作为可用功能展示。

@@ -244,38 +244,57 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="row"><div><div class="page-title">Compose 项目</div><div class="page-sub">分组管理与 compose 文件操作</div></div>
-      <div class="spacer"/><button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button></div>
+    <div class="page-head">
+      <div><div class="page-title">Compose 项目</div><div class="page-sub">分组管理与 compose 文件操作</div></div>
+      <div class="page-actions">
+        <button class="btn" @click="load" :disabled="loading">
+          <span v-if="loading" class="spinner" />
+          <AppIcon v-else name="refresh" :size="14" /> 刷新
+        </button>
+      </div>
+    </div>
 
-    <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }}</div>
-    <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
+    <div v-if="error" class="error-panel">{{ error }}</div>
+    <div v-if="notice" class="badge badge-ok" style="align-self:flex-start">{{ notice }}</div>
 
     <!-- docker run → compose 转换（借鉴 Dockge） -->
-    <div class="card" style="margin-top:14px">
-      <div class="card-title">从 docker run 命令生成</div>
-      <div class="row" style="flex-wrap:wrap">
-        <input v-model="runCmd" class="input mono" style="flex:1; min-width:280px"
-               placeholder="粘贴 docker run 命令，如 docker run -d -p 8080:80 --name web nginx" @keyup.enter="convertRunCmd" />
-        <button class="btn btn-sm btn-primary" @click="convertRunCmd" :disabled="!runCmd.trim()">转换</button>
+    <div class="panel">
+      <div class="panel-head">
+        <AppIcon name="terminal" :size="15" />
+        <h3>从 docker run 命令生成</h3>
       </div>
-      <div v-if="runErr" class="error-panel" style="margin-top:10px">{{ runErr }}</div>
-      <template v-if="runYaml">
-        <div v-if="runWarnings.length" class="small" style="margin-top:10px">
-          <div v-for="(w, i) in runWarnings" :key="i" class="badge badge-warn" style="margin:2px 4px 2px 0">⚠ {{ w }}</div>
+      <div class="panel-body">
+        <div class="row" style="flex-wrap:wrap">
+          <input v-model="runCmd" class="input mono" style="flex:1; min-width:280px"
+                 placeholder="粘贴 docker run 命令，如 docker run -d -p 8080:80 --name web nginx" @keyup.enter="convertRunCmd" />
+          <button class="btn btn-primary" @click="convertRunCmd" :disabled="!runCmd.trim()">转换</button>
         </div>
-        <textarea :value="runYaml" readonly class="input mono" spellcheck="false"
-                  style="margin-top:10px; width:100%; min-height:180px; font-size:12.5px; line-height:1.5" />
-        <div class="row" style="margin-top:10px">
-          <button class="btn btn-sm btn-primary" @click="useRunYamlAsNewFile"><AppIcon name="edit" :size="13" /> 填入编辑器</button>
-          <button class="btn btn-sm" @click="copyRunYaml"><AppIcon name="copy" :size="13" /> 复制</button>
-          <span class="small muted">填入编辑器后记得在上方设置保存路径再保存</span>
-        </div>
-      </template>
+        <div v-if="runErr" class="error-panel" style="margin-top:10px">{{ runErr }}</div>
+        <template v-if="runYaml">
+          <div v-if="runWarnings.length" class="small" style="margin-top:10px">
+            <div v-for="(w, i) in runWarnings" :key="i" class="badge badge-warn" style="margin:2px 4px 2px 0">{{ w }}</div>
+          </div>
+          <textarea :value="runYaml" readonly class="input mono" spellcheck="false"
+                    style="margin-top:10px; width:100%; min-height:180px; font-size:12.5px; line-height:1.5" />
+          <div class="row" style="margin-top:10px">
+            <button class="btn btn-sm btn-primary" @click="useRunYamlAsNewFile"><AppIcon name="edit" :size="13" /> 填入编辑器</button>
+            <button class="btn btn-sm" @click="copyRunYaml"><AppIcon name="copy" :size="13" /> 复制</button>
+            <span class="small muted">填入编辑器后记得在上方设置保存路径再保存</span>
+          </div>
+        </template>
+      </div>
     </div>
 
     <!-- compose 文件操作卡片 -->
-    <div class="card" style="margin-top:14px">
-      <div class="card-title">Compose 文件操作</div>
+    <div class="panel">
+      <div class="panel-head">
+        <AppIcon name="compose" :size="15" />
+        <h3>Compose 文件操作</h3>
+        <div class="spacer" />
+        <span v-if="composeAvailable === false" class="badge badge-warn">未安装 Compose 插件</span>
+        <span v-else-if="composeAvailable" class="badge badge-ok">插件可用</span>
+      </div>
+      <div class="panel-body">
       <div v-if="composeAvailable === false" class="error-panel" style="margin-bottom:12px">
         当前发行版内没有 docker compose 插件。可以自动安装（Ubuntu 仓库的 docker-compose-v2，失败自动回退 Docker 官方的 docker-compose-plugin）：
         <div class="row" style="margin-top:10px">
@@ -290,10 +309,10 @@ onMounted(async () => {
       <div class="row" style="flex-wrap:wrap">
         <input v-model="composeFile" class="input mono" style="flex:1; min-width:280px"
                placeholder="发行版内路径，如 /home/user/compose.yaml（~ 可用）" />
-        <button class="btn btn-sm" @click="loadFile" :disabled="!composeFile.trim()">📂 打开</button>
-        <button class="btn btn-sm" @click="loadServices" :disabled="!composeFile.trim()">📊 状态</button>
+        <button class="btn btn-sm" @click="loadFile" :disabled="!composeFile.trim()"><AppIcon name="file" :size="13" /> 打开</button>
+        <button class="btn btn-sm" @click="loadServices" :disabled="!composeFile.trim()"><AppIcon name="activity" :size="13" /> 状态</button>
       </div>
-      <div v-if="services.length" style="margin-top:12px; overflow-x:auto">
+      <div v-if="services.length" class="table-wrap" style="margin-top:12px">
         <table class="table">
           <thead><tr><th>服务</th><th>镜像</th><th>状态</th><th>端口</th></tr></thead>
           <tbody>
@@ -312,7 +331,7 @@ onMounted(async () => {
           <span class="small muted">正在编辑 <code class="mono">{{ composeFile }}</code></span>
           <div class="spacer"/>
           <button class="btn btn-sm btn-primary" @click="saveFile" :disabled="editorSaving">
-            <span v-if="editorSaving" class="spinner" /> 💾 保存
+            <span v-if="editorSaving" class="spinner" /> 保存
           </button>
           <button class="btn btn-sm" @click="editing=false">关闭编辑</button>
         </div>
@@ -320,40 +339,48 @@ onMounted(async () => {
         <div v-if="editorErr" class="error-panel" style="margin-top:10px">{{ editorErr }}</div>
         <div class="row" style="margin-top:12px; flex-wrap:wrap">
           <button class="btn btn-sm btn-primary" @click="composeOp('up')" :disabled="opRunning || !composeAvailable"><AppIcon name="play" :size="13" /> Up（启动/重建）</button>
-          <button class="btn btn-sm" @click="composeOp('restart')" :disabled="opRunning || !composeAvailable">↻ Restart</button>
+          <button class="btn btn-sm" @click="composeOp('restart')" :disabled="opRunning || !composeAvailable"><AppIcon name="restart" :size="13" /> Restart</button>
           <button class="btn btn-sm btn-danger" @click="confirmAction='down'" :disabled="opRunning || !composeAvailable"><AppIcon name="stop" :size="13" /> Down（停止并移除）</button>
         </div>
         <div v-if="opLog.length" class="log-viewer" style="margin-top:12px; max-height:220px">{{ opLog.join('\n') }}</div>
       </template>
+      </div>
     </div>
 
-    <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
+    <div v-if="loading" class="row muted" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
     <template v-else>
-      <div v-if="!projects.length" class="empty" style="margin-top:14px"><div class="empty-icon">▤</div>未发现 Compose 项目<div class="small">使用 docker compose up 启动的项目会自动显示在这里</div></div>
-      <div v-for="p in projects" :key="p.name" class="card" style="margin-top:14px">
-        <div class="row">
-          <strong style="font-size:15px">项目：{{ p.name }}</strong>
+      <div v-if="!projects.length" class="empty">
+        <div class="empty-icon"><AppIcon name="compose" :size="24" /></div>
+        <div class="empty-title">未发现 Compose 项目</div>
+        <div class="empty-desc">使用 docker compose up 启动的项目会自动显示在这里</div>
+      </div>
+      <div v-for="p in projects" :key="p.name" class="panel">
+        <div class="panel-head">
+          <AppIcon name="compose" :size="15" />
+          <h3>{{ p.name }}</h3>
           <span :class="['badge', p.running === p.containers.length ? 'badge-ok' : 'badge-warn']">{{ p.running }}/{{ p.containers.length }} 运行</span>
           <div class="spacer"/>
           <button class="btn btn-sm" @click="toggle(p.name)">{{ expanded.has(p.name) ? '收起' : '展开' }} 服务</button>
         </div>
-        <div v-if="expanded.has(p.name)" style="margin-top:12px">
-          <div v-for="c in p.containers" :key="c.id" class="row small" style="padding:8px; border-top:1px solid var(--border)">
+        <div v-if="expanded.has(p.name)" class="panel-body" style="padding:4px 16px 12px">
+          <div v-for="c in p.containers" :key="c.id" class="row small" style="padding:8px 0; border-bottom:1px solid var(--border)">
             <span :class="['badge', c.state === 'running' ? 'badge-ok' : 'badge-warn']">{{ c.state }}</span>
             <strong>{{ c.name }}</strong><span class="muted">{{ c.image }}</span>
             <div class="spacer"/><span class="mono muted">{{ c.id.slice(0,12) }}</span>
           </div>
         </div>
       </div>
-      <div v-if="standalone.length" class="card" style="margin-top:14px">
-        <div class="card-title">独立容器（非 Compose）</div>
-        <div class="small muted">{{ standalone.length }} 个 · 前往「容器」页面管理</div>
+      <div v-if="standalone.length" class="panel">
+        <div class="panel-head">
+          <h3>独立容器（非 Compose）</h3>
+        </div>
+        <div class="panel-body small muted">{{ standalone.length }} 个 · 前往「容器」页面管理</div>
       </div>
     </template>
 
     <ConfirmDialog
       :open="confirmAction === 'down'"
-      title="⚠ 确认 Compose Down"
+      title="确认 Compose Down"
       :message="`即将停止并移除「${composeFile}」定义的全部容器与网络。\n数据卷默认保留（--volumes 未指定）。确认继续？`"
       confirm-text="确认 Down" danger
       @confirm="composeOp('down')" @cancel="confirmAction=''"

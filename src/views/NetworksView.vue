@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { callRetry, call, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const items = ref<any[]>([])
@@ -30,7 +31,7 @@ async function doCreate() {
   createBusy.value = true; createErr.value = ''
   try {
     await call('docker_create_network', { name: createName.value.trim(), driver: createDriver.value })
-    notice.value = `✓ 已创建网络「${createName.value.trim()}」`
+    notice.value = `已创建网络「${createName.value.trim()}」`
     createOpen.value = false
     await load()
   } catch (e) { createErr.value = errorText(e) }
@@ -41,7 +42,7 @@ async function doRemove() {
   if (!removeTarget.value) return
   try {
     await call('docker_remove_network', { id: removeTarget.value.id })
-    notice.value = `✓ 已删除网络「${removeTarget.value.name}」`
+    notice.value = `已删除网络「${removeTarget.value.name}」`
     await load()
   } catch (e) { error.value = errorText(e) }
   finally { removeTarget.value = null }
@@ -52,29 +53,43 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="row"><div><div class="page-title">网络</div><div class="page-sub">Docker 网络概览</div></div>
-      <div class="spacer"/>
-      <button class="btn btn-sm btn-primary" @click="createOpen=true">＋ 创建网络</button>
-      <button class="btn btn-sm" @click="load" :disabled="loading">🔄 刷新</button></div>
+    <div class="toolbar">
+      <AppIcon name="networks" :size="15" style="color: var(--muted)" />
+      <span class="small muted">共 {{ items.length }} 个网络</span>
+      <div class="spacer" />
+      <button class="btn btn-primary" @click="createOpen=true"><AppIcon name="play" :size="13" /> 创建网络</button>
+      <button class="btn btn-icon" title="刷新" @click="load" :disabled="loading">
+        <span v-if="loading" class="spinner" />
+        <AppIcon v-else name="refresh" :size="14" />
+      </button>
+    </div>
+
     <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
-    <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
-    <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
-    <div v-else-if="!items.length" class="empty"><div class="empty-icon">◎</div>暂无网络</div>
-    <div v-else class="card" style="margin-top:14px; overflow-x:auto">
-      <table class="table"><thead><tr><th>名称</th><th>ID</th><th>Driver</th><th>Scope</th><th style="width:110px">操作</th></tr></thead>
+    <div v-if="notice" class="badge badge-ok" style="margin-top:12px; align-self:flex-start">{{ notice }}</div>
+    <div v-if="loading" class="row muted" style="margin:24px 0"><span class="spinner"/> 加载中...</div>
+    <div v-else-if="!items.length" class="empty">
+      <div class="empty-icon"><AppIcon name="networks" :size="24" /></div>
+      <div class="empty-title">暂无自定义网络</div>
+      <div class="empty-desc">创建网络后，容器可以通过网络名互相访问</div>
+    </div>
+    <div v-else class="table-wrap" style="margin-top:12px">
+      <table class="table">
+        <thead><tr><th>名称</th><th>ID</th><th>驱动</th><th>范围</th><th style="width:100px"></th></tr></thead>
         <tbody>
           <tr v-for="n in items" :key="n.id">
             <td><strong>{{ n.name }}</strong></td>
-            <td class="mono small">{{ n.id.slice(0,12) }}</td>
-            <td>{{ n.driver }}</td>
-            <td>{{ n.scope }}</td>
+            <td class="mono small muted">{{ n.id.slice(0,12) }}</td>
+            <td><span class="tag">{{ n.driver }}</span></td>
+            <td class="small muted">{{ n.scope }}</td>
             <td>
-              <button
-                v-if="!['bridge','host','none'].includes(n.name)"
-                class="btn btn-sm btn-danger"
-                @click="removeTarget=n"
-              >🗑 删除</button>
-              <span v-else class="small muted">内置</span>
+              <div class="actions">
+                <button
+                  v-if="!['bridge','host','none'].includes(n.name)"
+                  class="btn btn-sm btn-danger"
+                  @click="removeTarget=n"
+                >删除</button>
+                <span v-else class="small muted">内置</span>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -84,7 +99,7 @@ onMounted(load)
     <!-- 创建网络弹窗 -->
     <div v-if="createOpen" class="overlay" @click.self="createOpen=false">
       <div class="modal" style="width:min(440px,92vw)">
-        <h3>＋ 创建网络</h3>
+        <h3>创建网络</h3>
         <div class="field" style="margin-top:12px">
           <label>网络名称</label>
           <input v-model="createName" class="input mono" placeholder="my-network" @keyup.enter="doCreate" />

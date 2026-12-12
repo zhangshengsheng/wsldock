@@ -1,6 +1,6 @@
 [package]
 name = "wsldock"
-version = "0.2.1"
+version = "1.0.0"
 description = "Windows + WSL2 Docker Desktop manager (Tauri 2 + Vue 3)"
 authors = ["wsldock"]
 edition = "2021"
@@ -21,6 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["blocking", "json"] }

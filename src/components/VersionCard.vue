@@ -65,7 +65,9 @@ defineExpose({ load })
       </div>
       <div class="spacer" />
       <button class="btn btn-sm" :disabled="loading || busy" @click="load">
-        {{ loading ? '检查中...' : '🔄 重新检查' }}
+        <span v-if="loading" class="spinner" />
+        <AppIcon v-else name="refresh" :size="13" />
+        {{ loading ? '检查中…' : '重新检查' }}
       </button>
     </div>
 
@@ -73,7 +75,7 @@ defineExpose({ load })
 
     <template v-if="report">
       <div class="row small" style="padding:12px 0; border-top:1px solid var(--border); align-items:flex-start">
-        <div style="min-width:120px"><strong>🐳 Docker Engine</strong></div>
+        <div style="min-width:120px"><strong>Docker Engine</strong></div>
         <div style="flex:1; line-height:1.9">
           <div>当前：<code class="mono">{{ report.docker.installed || '—' }}</code></div>
           <div>最新：<code class="mono">{{ report.docker.latest || '无法获取' }}</code></div>
@@ -89,7 +91,7 @@ defineExpose({ load })
       </div>
 
       <div class="row small" style="padding:12px 0; border-top:1px solid var(--border); align-items:flex-start">
-        <div style="min-width:120px"><strong>🪟 WSL</strong></div>
+        <div style="min-width:120px"><strong>WSL</strong></div>
         <div style="flex:1; line-height:1.9">
           <div>当前：<code class="mono">{{ report.wsl.installed || '—' }}</code></div>
           <div>最新：<code class="mono">{{ report.wsl.latest || '无法获取' }}</code></div>
@@ -114,7 +116,7 @@ defineExpose({ load })
 
     <ConfirmDialog
       :open="confirmTarget==='docker'"
-      title="⚠ 确认升级 Docker Engine"
+      title="确认升级 Docker Engine"
       :message="'将通过 apt 升级 Docker 并重启 dockerd。\n\n升级期间该发行版内的容器会短暂中断，正在运行的服务可能不可用。\n\n建议先确认重要容器已保存状态。'"
       confirm-text="确认升级 Docker"
       danger
@@ -123,7 +125,7 @@ defineExpose({ load })
     />
     <ConfirmDialog
       :open="confirmTarget==='wsl'"
-      title="⚠ 确认升级 WSL"
+      title="确认升级 WSL"
       :message="'将执行 wsl --update 升级 WSL 内核。\n\n升级完成后需要执行 wsl --shutdown 才会完全生效，本应用不会自动关闭正在运行的发行版，请自行安排时机。'"
       confirm-text="确认升级 WSL"
       danger

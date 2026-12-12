@@ -1,6 +1,6 @@
 name: Build
 
-# 每次 push 到 main 自动构建；打 v* 标签时构建并发布 Release
+# push 到 main 自动构建；打 v* 标签时构建并发布正式 Release（含自动更新产物）
 on:
   push:
     branches: [main]
@@ -36,8 +36,8 @@ jobs:
         run: npm run build
 
       # 自动升级版本号：
-      #   - v* 标签构建：版本号 = 标签名（如 v0.3.0 -> 0.3.0）
-      #   - 其他构建（push/PR）：版本号 = 主版本.次版本.<run 编号>，每次构建严格递增
+      #   - v* 标签构建：版本号 = 标签名（如 v1.0.0 -> 1.0.0），并生成签名更新包
+      #   - 其他构建（push/PR）：版本号 = 主版本.次版本.<run 编号>，不生成更新包
       # 通过 tauri --config 注入覆盖，不回写源文件，避免触发构建循环
       - name: Compute build version
         shell: pwsh
@@ -46,13 +46,27 @@ jobs:
           $parts = $base.Split('.')
           if ("$env:GITHUB_REF" -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
             $version = $Matches[1]
+            $updaterArtifacts = $true
           } else {
             $version = "$($parts[0]).$($parts[1]).$($env:GITHUB_RUN_NUMBER)"
+            $updaterArtifacts = $false
           }
-          @{ version = $version } | ConvertTo-Json -Compress |
+          @{ version = $version; bundle = @{ createUpdaterArtifacts = $updaterArtifacts } } |
+            ConvertTo-Json -Depth 4 -Compress |
             Set-Content -Path build.version.json -Encoding utf8
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Build version: $version"
+          Write-Host "Build version: $version (updater artifacts: $updaterArtifacts)"
+
+      # 正式发布必须能对更新包签名，缺少密钥时直接失败，避免发布不可自动更新的版本
+      - name: Verify updater signing key
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "缺少仓库 Secret TAURI_SIGNING_PRIVATE_KEY，无法生成自动更新签名。请在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加私钥内容。"
+          }
 
       # CLI/MCP 二进制：与主应用同源码；Tauri bundler 会自动把同 crate 的
       # 全部 binary 打进 MSI，无需 bundle.resources（重复声明会导致 WiX ICE30）
@@ -61,6 +75,9 @@ jobs:
         working-directory: src-tauri
 
       - name: Build Tauri app (MSI bundle)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --config build.version.json
 
       - name: Collect artifacts
@@ -70,7 +87,33 @@ jobs:
           Copy-Item src-tauri/target/release/bundle/msi/*.msi dist/
           Copy-Item src-tauri/target/release/wsldock.exe dist/
           Copy-Item src-tauri/target/release/wsldock-cli.exe dist/
-          Get-ChildItem dist
+          # 自动更新签名（MSI + 分离签名），仅在标签构建时存在
+          Get-ChildItem src-tauri/target/release/bundle/msi/*.msi.sig -ErrorAction SilentlyContinue | Copy-Item -Destination dist/
+          Get-ChildItem dist | Select-Object Name, Length
+
+      # 生成 Tauri Updater 的 latest.json：应用内检查更新时读取
+      - name: Generate latest.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem dist/*.msi |
+            Where-Object { Test-Path "$($_.FullName).sig" } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $msi) { throw "未找到带签名的 MSI 安装包，请确认 createUpdaterArtifacts 生效" }
+          $sigPath = "$($msi.FullName).sig"
+          $sig = (Get-Content $sigPath -Raw).Trim()
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$($msi.Name)"
+          $latest = @{
+            version   = $env:VERSION
+            notes     = "wsldock $env:VERSION 正式版"
+            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{
+              "windows-x86_64" = @{ signature = $sig; url = $url }
+            }
+          } | ConvertTo-Json -Depth 6
+          $latest | Set-Content -Path dist/latest.json -Encoding utf8
+          Write-Host "latest.json -> $url"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -78,12 +121,15 @@ jobs:
           name: wsldock-windows
           path: dist/*
 
-      # 打 v* 标签时自动创建正式 Release 并附带 MSI
+      # 打 v* 标签时自动创建正式 Release：MSI + 更新签名 + latest.json
       - name: Release (v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/wsldock_*.msi
+          files: |
+            dist/*.msi
+            dist/*.msi.sig
+            dist/latest.json
           generate_release_notes: true
 
       # 推送到 main 时更新 dev 预发布版（同一 Release 反复覆盖更新）
@@ -97,5 +143,5 @@ jobs:
           body: |
             每次推送到 main 自动构建并更新本 Release。MSI 为最新开发版。
             当前构建：版本 **${{ env.VERSION }}**（构建 #${{ github.run_number }}），版本号随每次构建自动递增。
-            正式版本请看带 v 前缀标签的 Release（如 v0.2.1）。
+            正式版本请看带 v 前缀标签的 Release（如 v1.0.0），正式版支持应用内自动更新。
           files: dist/wsldock_*.msi

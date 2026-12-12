@@ -1,11 +1,22 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { call, tryCall } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import VersionCard from '@/components/VersionCard.vue'
+import MigrationView from '@/views/MigrationView.vue'
 import type { Distro } from '@/types'
+
+const route = useRoute()
+const router = useRouter()
+const tab = ref(route.query.tab === 'migration' ? 'migration' : 'overview')
+watch(() => route.query.tab, (v) => { tab.value = v === 'migration' ? 'migration' : 'overview' })
+function setTab(t: 'overview' | 'migration') {
+  tab.value = t
+  router.replace({ name: 'system', query: { tab: t } })
+}
 
 const store = useAppStore()
 const distros = ref<Distro[]>([])
@@ -99,56 +110,84 @@ onMounted(load)
 </script>
 
 <template>
-  <div>
-    <div class="row"><div><div class="page-title">系统</div><div class="page-sub">WSL 发行版、Docker Engine 与诊断</div></div>
-      <div class="spacer"/><button class="btn btn-sm" @click="load" :disabled="busy">🔄 刷新</button></div>
+  <div class="page">
+    <div class="page-head">
+      <div><div class="page-title">系统与诊断</div><div class="page-sub">WSL 发行版、Docker Engine 与数据迁移</div></div>
+      <div class="page-actions">
+        <div class="seg">
+          <button class="seg-item" :class="{ active: tab === 'overview' }" @click="setTab('overview')">
+            <AppIcon name="system" :size="13" /> 环境与引擎
+          </button>
+          <button class="seg-item" :class="{ active: tab === 'migration' }" @click="setTab('migration')">
+            <AppIcon name="migration" :size="13" /> 迁移与重装
+          </button>
+        </div>
+        <button v-if="tab === 'overview'" class="btn" @click="load" :disabled="busy">
+          <span v-if="busy" class="spinner" />
+          <AppIcon v-else name="refresh" :size="14" /> 刷新
+        </button>
+      </div>
+    </div>
 
-    <div class="grid-2" style="margin-top:16px">
+    <MigrationView v-if="tab === 'migration'" />
+
+    <template v-else>
+
+    <div class="grid-2" style="margin-top:0">
       <!-- WSL 状态 -->
-      <div class="card">
-        <div class="card-title">WSL 环境</div>
-        <div class="small" style="line-height:1.8">
-          <div>WSL 状态：<span :class="['badge', wslStatus?.installed ? 'badge-ok' : 'badge-err']">{{ wslStatus?.installed ? '已安装' : '未安装' }}</span></div>
-          <div v-if="wslStatus?.version" class="mono muted" style="white-space:pre-wrap">{{ wslStatus.version }}</div>
+      <div class="panel">
+        <div class="panel-head">
+          <AppIcon name="workspace" :size="15" />
+          <h3>WSL 环境</h3>
+          <div class="spacer" />
+          <span :class="['badge', wslStatus?.installed ? 'badge-ok' : 'badge-err']">{{ wslStatus?.installed ? '已安装' : '未安装' }}</span>
         </div>
-        <div class="card-title" style="margin-top:16px">已安装发行版</div>
-        <div v-for="d in distros" :key="d.name" class="row small" style="padding:8px 0; border-top:1px solid var(--border)">
-          <span :class="['dot', d.state === 'Running' ? 'dot-ok' : 'dot-err']" />
-          <strong>{{ d.name }}</strong>
-          <span v-if="d.is_default" class="badge badge-info">默认</span>
-          <div class="spacer"/>
-          <span class="muted">{{ d.state }} · WSL{{ d.wsl_version }}</span>
-          <button v-if="store.distro !== d.name" class="btn btn-sm" @click="selectDistro(d.name)">设为目标</button>
-          <button class="btn btn-sm" @click="reinstallTarget=d.name; confirmReinstall=true">♻ 重装</button>
-        </div>
-        <div v-if="!distros.length" class="muted small">暂无发行版</div>
-        <div class="row" style="margin-top:12px">
-          <button class="btn btn-sm" @click="doDiagnostics">📋 生成诊断报告</button>
-          <button v-if="diag" class="btn btn-sm" @click="copyDiag">复制报告</button>
+        <div class="panel-body">
+          <div v-if="wslStatus?.version" class="small mono muted" style="white-space:pre-wrap; margin-bottom:8px">{{ wslStatus.version }}</div>
+          <div class="section-title" style="margin-bottom:4px">已安装发行版</div>
+          <div v-for="d in distros" :key="d.name" class="row small" style="padding:8px 0; border-top:1px solid var(--border)">
+            <span :class="['dot', d.state === 'Running' ? 'dot-ok' : 'dot-idle']" />
+            <strong>{{ d.name }}</strong>
+            <span v-if="d.is_default" class="badge badge-info">默认</span>
+            <div class="spacer"/>
+            <span class="muted">{{ d.state }} · WSL{{ d.wsl_version }}</span>
+            <button v-if="store.distro !== d.name" class="btn btn-sm" @click="selectDistro(d.name)">设为目标</button>
+            <button class="btn btn-sm" @click="reinstallTarget=d.name; confirmReinstall=true">重装</button>
+          </div>
+          <div v-if="!distros.length" class="small muted">暂无发行版</div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn btn-sm" @click="doDiagnostics"><AppIcon name="file" :size="13" /> 生成诊断报告</button>
+            <button v-if="diag" class="btn btn-sm" @click="copyDiag"><AppIcon name="copy" :size="13" /> 复制报告</button>
+          </div>
         </div>
       </div>
 
       <!-- 引擎控制 -->
-      <div class="card">
-        <div class="card-title">Docker Engine</div>
-        <div class="small" style="line-height:1.8">
-          <div>目标发行版：<strong>{{ store.distro || '未选择' }}</strong></div>
-          <div>API 端点：<code class="mono">{{ dd?.current_endpoint || 'http://127.0.0.1:2375' }}</code>
-            <span v-if="connectedToDD" class="badge badge-ok" style="margin-left:6px">Docker Desktop 引擎</span>
+      <div class="panel">
+        <div class="panel-head">
+          <AppIcon name="containers" :size="15" />
+          <h3>Docker Engine</h3>
+          <div class="spacer" />
+          <span :class="['badge', store.apiOnline ? 'badge-ok' : 'badge-err']">{{ store.engineStatusText }}</span>
+        </div>
+        <div class="panel-body">
+          <div class="kv-row"><span class="kv-key">目标发行版</span><span class="kv-val">{{ store.distro || '未选择' }}</span></div>
+          <div class="kv-row">
+            <span class="kv-key">API 端点</span>
+            <span class="kv-val mono small">{{ dd?.current_endpoint || 'http://127.0.0.1:2375' }}</span>
           </div>
-          <div>连接状态：<span :class="['badge', store.apiOnline ? 'badge-ok' : 'badge-err']">{{ store.engineStatusText }}</span></div>
-          <div v-if="store.health?.docker_version">版本：{{ store.health.docker_version }}</div>
-        </div>
-        <div class="row" style="margin-top:16px; flex-wrap:wrap">
-          <button class="btn btn-sm" @click="confirmEngine='start'"><AppIcon name="play" :size="13" /> 启动</button>
-          <button class="btn btn-sm" @click="confirmEngine='stop'"><AppIcon name="stop" :size="13" /> 停止</button>
-          <button class="btn btn-sm" @click="confirmEngine='restart'">↻ 重启</button>
-          <button class="btn btn-sm" @click="engine('configure')">🔧 配置 TCP 端点</button>
-          <button class="btn btn-sm" @click="detectDockerDesktop" :disabled="ddDetecting">
-            {{ ddDetecting ? '检测中...' : '检测 Docker Desktop' }}
-          </button>
-          <button v-if="store.opLog" class="btn btn-sm" @click="store.clearOpLog()">清空日志</button>
-        </div>
+          <div class="kv-row"><span class="kv-key">引擎版本</span><span class="kv-val mono">{{ store.health?.docker_version || '—' }}</span></div>
+          <div v-if="connectedToDD" class="badge badge-ok" style="margin-top:8px">已连接 Docker Desktop 引擎</div>
+          <div class="row" style="margin-top:14px; flex-wrap:wrap">
+            <button class="btn btn-sm" @click="confirmEngine='start'"><AppIcon name="play" :size="13" /> 启动</button>
+            <button class="btn btn-sm" @click="confirmEngine='stop'"><AppIcon name="stop" :size="13" /> 停止</button>
+            <button class="btn btn-sm" @click="confirmEngine='restart'"><AppIcon name="restart" :size="13" /> 重启</button>
+            <button class="btn btn-sm" @click="engine('configure')">配置 TCP 端点</button>
+            <button class="btn btn-sm" @click="detectDockerDesktop" :disabled="ddDetecting">
+              {{ ddDetecting ? '检测中…' : '检测 Docker Desktop' }}
+            </button>
+            <button v-if="store.opLog" class="btn btn-sm" @click="store.clearOpLog()">清空日志</button>
+          </div>
 
         <!-- Docker Desktop 引擎连接 -->
         <div v-if="dd" class="panel" style="margin-top:14px; border:1px solid var(--border); border-radius:8px; padding:12px 14px">
@@ -189,6 +228,7 @@ onMounted(load)
         <div v-if="diag" class="log-viewer" style="margin-top:12px; max-height:180px">{{ JSON.stringify(diag, null, 2) }}</div>
       </div>
     </div>
+    </div>
 
     <VersionCard style="margin-top:14px" />
 
@@ -207,5 +247,6 @@ onMounted(load)
       require-phrase="REINSTALL WSL"
       @confirm="doReinstall" @cancel="confirmReinstall=false"
     />
+    </template>
   </div>
 </template>

@@ -160,8 +160,13 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="row"><div><div class="page-title">迁移与重装</div><div class="page-sub">Docker Desktop 迁移、卸载与 WSL 高级维护</div></div>
-      <div class="spacer"/><button class="btn btn-sm" @click="load" :disabled="busy">🔄 重新检测</button></div>
+    <div class="row">
+      <div class="small muted">高级维护操作，执行前请先阅读各项的风险提示</div>
+      <div class="spacer"/>
+      <button class="btn btn-sm" @click="load" :disabled="busy">
+        <span v-if="busy" class="spinner" /> 重新检测
+      </button>
+    </div>
 
     <div v-if="notice" class="badge badge-ok" style="margin-top:12px">{{ notice }}</div>
 
@@ -190,7 +195,7 @@ onMounted(load)
         <div class="field"><label>目标发行版</label><input v-model="targetDistro" class="input" placeholder="Ubuntu" /></div>
         <div class="field"><label>临时归档路径</label><div class="row"><input v-model="tarPath" class="input" placeholder="C:/Windows/Temp/dd-docker-data.tar.gz" /><button class="btn btn-sm" @click="pickTar">选择</button></div></div>
       </div>
-      <button class="btn btn-primary" :disabled="busy || !dd?.data_distro_exists" @click="confirmAction='migrate'">📦 迁移数据</button>
+      <button class="btn btn-primary" :disabled="busy || !dd?.data_distro_exists" @click="confirmAction='migrate'">迁移数据</button>
       <span v-if="!dd?.data_distro_exists" class="small muted" style="margin-left:10px">未检测到 Docker Desktop 数据发行版</span>
     </div>
 
@@ -222,7 +227,7 @@ onMounted(load)
           </select>
         </div>
       </div>
-      <button class="btn btn-primary" :disabled="busy || !migrateSource || !migrateTarget || migrateSource === migrateTarget" @click="confirmAction='distroMigrate'">📦 无损迁移数据</button>
+      <button class="btn btn-primary" :disabled="busy || !migrateSource || !migrateTarget || migrateSource === migrateTarget" @click="confirmAction='distroMigrate'">无损迁移数据</button>
     </div>
 
     <!-- 虚拟硬盘位置迁移 -->
@@ -248,7 +253,7 @@ onMounted(load)
       </div>
       <div v-if="vhdxErr" class="error-panel" style="margin-top:10px">{{ vhdxErr }}</div>
       <div style="margin-top:12px">
-        <button class="btn btn-primary" :disabled="busy || !vhdxDistro || !vhdxTarget" @click="confirmAction='moveVhdx'">🚚 移动虚拟硬盘</button>
+        <button class="btn btn-primary" :disabled="busy || !vhdxDistro || !vhdxTarget" @click="confirmAction='moveVhdx'">移动虚拟硬盘</button>
         <span class="small muted" style="margin-left:10px">移动前会自动停止该发行版，移动完成后自动重启数据不变</span>
       </div>
     </div>
@@ -257,7 +262,7 @@ onMounted(load)
     <div class="card" style="margin-top:14px">
       <div class="card-title">② 卸载 Docker Desktop</div>
       <div class="small muted">注销内部发行版 + winget 卸载应用。请先确认数据已迁移。两项结果会分别报告。</div>
-      <div style="margin-top:12px"><button class="btn btn-danger" :disabled="busy" @click="confirmAction='uninstall'">🗑 卸载 Docker Desktop</button></div>
+      <div style="margin-top:12px"><button class="btn btn-danger" :disabled="busy" @click="confirmAction='uninstall'">卸载 Docker Desktop</button></div>
     </div>
 
     <!-- 指定盘安装 / 重装 -->
@@ -268,9 +273,9 @@ onMounted(load)
         <div class="field"><label>安装盘目录（留空用默认）</label><div class="row"><input v-model="installPath" class="input" placeholder="D:\\WSL\\Ubuntu" /><button class="btn btn-sm" @click="pickInstallDir">选择</button></div></div>
       </div>
       <div class="row">
-        <button class="btn" :disabled="busy || !installPath" @click="installAtLocation">💽 安装到指定盘</button>
-        <button class="btn" @click="backupFirst">💾 重装前备份说明</button>
-        <button class="btn btn-danger" :disabled="busy" @click="confirmAction='reinstall'; reinstallTarget=targetDistro">♻ 重新安装 WSL（清空数据）</button>
+        <button class="btn" :disabled="busy || !installPath" @click="installAtLocation">安装到指定盘</button>
+        <button class="btn" @click="backupFirst">重装前备份说明</button>
+        <button class="btn btn-danger" :disabled="busy" @click="confirmAction='reinstall'; reinstallTarget=targetDistro">重新安装 WSL（清空数据）</button>
       </div>
     </div>
 

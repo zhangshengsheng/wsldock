@@ -338,48 +338,71 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="row">
-      <div><div class="page-title">镜像</div><div class="page-sub">拉取与管理本地镜像</div></div>
-      <div class="spacer" />
-      <button class="btn btn-sm" @click="importImage" :disabled="importing"><AppIcon name="export" :size="13" /> 导入镜像</button>
-      <button class="btn btn-sm" @click="openBuild" :disabled="busy"><AppIcon name="box" :size="13" /> 构建镜像</button>
-      <button class="btn btn-sm" @click="checkAllUpdates" :disabled="checkingAll || loading || !images.length">
-        <span v-if="checkingAll" class="spinner" /> <AppIcon v-else name="refresh" :size="13" /> 检查更新
-      </button>
-      <button class="btn btn-sm" @click="load" :disabled="loading"><AppIcon name="refresh" :size="13" /> 刷新</button>
+    <div class="page-head">
+      <div><div class="page-title">镜像</div><div class="page-sub">拉取、构建与管理本地镜像</div></div>
+      <div class="page-actions">
+        <button class="btn" @click="importImage" :disabled="importing"><AppIcon name="download" :size="13" /> 导入</button>
+        <button class="btn" @click="openBuild" :disabled="busy"><AppIcon name="box" :size="13" /> 构建</button>
+        <button class="btn" @click="checkAllUpdates" :disabled="checkingAll || loading || !images.length">
+          <span v-if="checkingAll" class="spinner" /> <AppIcon v-else name="refresh" :size="13" /> 检查更新
+        </button>
+        <button class="btn" @click="load" :disabled="loading"><AppIcon name="refresh" :size="13" /> 刷新</button>
+      </div>
     </div>
 
-    <div v-if="store.prefixTemplate && store.prefixTemplate !== '{image}'" class="badge badge-info" style="margin-top:10px">
-      ✓ 镜像前缀代理已启用：拉取时自动应用 <code class="mono">{{ store.prefixTemplate }}</code>
+    <div v-if="store.prefixTemplate && store.prefixTemplate !== '{image}'" class="badge badge-info" style="align-self:flex-start">
+      镜像前缀代理已启用：<code class="mono">{{ store.prefixTemplate }}</code>
     </div>
 
     <!-- 拉取区 -->
-    <div class="card" style="margin-top:14px">
-      <div class="card-title">拉取镜像</div>
-      <div class="row">
-        <input v-model="pullName" class="input" style="max-width:420px" placeholder="例如 nginx:latest 或 ghcr.io/user/img:tag" @keyup.enter="pull" @blur="preview" />
-        <button class="btn btn-primary" @click="pull" :disabled="pulling || !pullName.trim()"><AppIcon name="download" :size="13" /> 拉取</button>
-        <span v-if="previewName && previewName !== pullName" class="small muted">实际: <code class="mono">{{ previewName }}</code></span>
+    <div class="panel">
+      <div class="panel-head">
+        <AppIcon name="download" :size="15" />
+        <h3>拉取镜像</h3>
+        <div class="spacer" />
+        <span class="small muted">支持 nginx:latest、ghcr.io 等完整地址</span>
       </div>
-      <div v-if="pulling" class="row" style="margin-top:10px"><span class="spinner"/> 拉取中...</div>
-      <div v-if="pullLog.length" class="log-viewer" style="margin-top:12px; max-height:200px">{{ pullLog.join('\n') }}</div>
-      <div class="small muted" style="margin-top:10px">国内拉取困难可在「设置 → 镜像代理」配置加速前缀或 registry-mirrors</div>
+      <div class="panel-body">
+        <div class="row" style="flex-wrap:wrap">
+          <input v-model="pullName" class="input mono" style="max-width:420px" placeholder="nginx:latest" @keyup.enter="pull" @blur="preview" />
+          <button class="btn btn-primary" @click="pull" :disabled="pulling || !pullName.trim()">
+            <AppIcon name="download" :size="13" /> 拉取
+          </button>
+          <span v-if="previewName && previewName !== pullName" class="small muted">实际: <code class="mono">{{ previewName }}</code></span>
+        </div>
+        <div v-if="pulling" class="row muted" style="margin-top:10px"><span class="spinner"/> 拉取中…</div>
+        <div v-if="pullLog.length" class="log-viewer" style="margin-top:12px; max-height:200px">{{ pullLog.join('\n') }}</div>
+        <div class="small muted" style="margin-top:10px">国内拉取困难可在「设置 → 镜像代理」配置加速前缀或 registry-mirrors</div>
+      </div>
     </div>
 
-    <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
+    <div v-if="error" class="error-panel">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
 
-    <div class="card" style="margin-top:14px; padding:12px">
-      <div class="row">
-        <input v-model="query" class="input" style="max-width:280px" placeholder="搜索镜像名称 / ID" />
-        <div class="spacer"/><span class="small muted">共 {{ filtered.length }} 个镜像</span>
+    <div class="toolbar">
+      <div class="search-box">
+        <AppIcon name="search" :size="14" />
+        <input v-model="query" class="input" style="width:260px" placeholder="搜索镜像名称 / ID" />
       </div>
+      <div class="spacer"/>
+      <span class="small muted">共 {{ filtered.length }} 个镜像</span>
     </div>
 
-    <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
-    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon"><AppIcon name="images" :size="26" /></div>引擎未连接</div>
-    <div v-else-if="images.length === 0" class="empty"><div class="empty-icon"><AppIcon name="images" :size="26" /></div>暂无本地镜像<div class="small">在上方输入镜像名拉取</div></div>
-    <div v-else-if="filtered.length === 0" class="empty"><div class="empty-icon"><AppIcon name="search" :size="26" /></div>没有匹配的镜像</div>
-    <div v-else class="card" style="margin-top:14px; overflow-x:auto">
+    <div v-if="loading" class="row muted" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
+    <div v-else-if="!store.apiOnline" class="empty">
+      <div class="empty-icon"><AppIcon name="images" :size="24" /></div>
+      <div class="empty-title">引擎未连接</div>
+      <div class="empty-desc">请先在「系统」页启动 Docker 引擎</div>
+    </div>
+    <div v-else-if="images.length === 0" class="empty">
+      <div class="empty-icon"><AppIcon name="images" :size="24" /></div>
+      <div class="empty-title">暂无本地镜像</div>
+      <div class="empty-desc">在上方输入镜像名拉取，或使用应用模板部署</div>
+    </div>
+    <div v-else-if="filtered.length === 0" class="empty">
+      <div class="empty-icon"><AppIcon name="search" :size="24" /></div>
+      <div class="empty-title">没有匹配的镜像</div>
+    </div>
+    <div v-else class="table-wrap">
       <table class="table">
         <thead><tr><th>Repository:Tag</th><th>Image ID</th><th>大小</th><th>创建时间</th><th>容器</th><th>操作</th></tr></thead>
         <tbody>
@@ -429,7 +452,7 @@ onMounted(async () => {
     <div v-if="detailOpen" class="overlay" @click.self="detailOpen=false">
       <div class="modal" style="width:min(760px,94vw); max-height:90vh; overflow-y:auto">
         <div class="row">
-          <h3>📋 镜像详情</h3>
+          <h3>镜像详情</h3>
           <div class="spacer" />
           <button class="btn btn-sm" @click="detailOpen=false">关闭</button>
         </div>
@@ -478,7 +501,7 @@ onMounted(async () => {
     <!-- 推送镜像弹窗 -->
     <div v-if="pushOpen" class="overlay" @click.self="pushOpen=false">
       <div class="modal" style="width:min(480px,92vw)">
-        <h3>⬆ 打标签并推送镜像</h3>
+        <h3>打标签并推送镜像</h3>
         <div class="small muted" style="margin-top:-6px; margin-bottom:14px">先给「{{ pushSource }}」打新标签，再推送到目标 registry</div>
         <div class="field">
           <label>目标仓库（含 registry 前缀）</label>
@@ -511,7 +534,7 @@ onMounted(async () => {
     <!-- 构建镜像弹窗 -->
     <div v-if="buildOpen" class="overlay" @click.self="buildOpen=false">
       <div class="modal" style="width:min(500px,92vw)">
-        <h3>🔨 构建镜像</h3>
+        <h3>构建镜像</h3>
         <div class="small muted" style="margin-top:-6px; margin-bottom:14px">构建上下文目录：<code class="mono">{{ buildDir }}</code></div>
         <div class="field">
           <label>Dockerfile 名（相对上下文目录）</label>
@@ -546,11 +569,11 @@ onMounted(async () => {
         <div class="small muted mono" style="margin-top:-6px">{{ scanTarget }}</div>
 
         <div v-if="scanBusy" class="card" style="margin-top:14px">
-          <div class="row"><span class="spinner" /> 扫描中…首次扫描需拉取 trivy 镜像并下载漏洞库，可能耗时数分钟</div>
+          <div class="row muted"><span class="spinner" /> 扫描中…首次扫描需拉取 trivy 镜像并下载漏洞库，可能耗时数分钟</div>
         </div>
         <div v-else-if="scanErr" class="error-panel" style="margin-top:14px">{{ scanErr }}</div>
         <template v-else-if="scanResult">
-          <div class="row" style="gap:10px; margin-top:14px; flex-wrap:wrap">
+          <div class="row" style="gap:8px; margin-top:14px; flex-wrap:wrap">
             <span class="badge" :class="scanResult.total ? 'badge-warn' : 'badge-ok'">
               {{ scanResult.total ? `共 ${scanResult.total} 个漏洞` : '未发现已知漏洞' }}
             </span>
@@ -558,7 +581,7 @@ onMounted(async () => {
               {{ sev }}: {{ n }}
             </span>
           </div>
-          <div v-if="scanResult.vulns.length" class="card" style="margin-top:12px; max-height:46vh; overflow-y:auto; padding:0">
+          <div v-if="scanResult.vulns.length" class="table-wrap" style="margin-top:12px; max-height:46vh">
             <table class="table">
               <thead><tr><th>漏洞 ID</th><th>级别</th><th>软件包</th><th>当前 → 修复</th><th>说明</th></tr></thead>
               <tbody>

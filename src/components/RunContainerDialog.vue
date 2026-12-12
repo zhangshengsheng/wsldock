@@ -333,22 +333,24 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--text-2);
-  margin: 14px 0 8px;
+  color: var(--muted);
+  margin: 16px 0 8px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
+  letter-spacing: .03em;
 }
 .cmd-preview {
-  background: var(--bg-2, rgba(127,127,127,.08));
+  background: var(--bg-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 10px 12px;
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
   margin: 0;
+  color: var(--text-2);
 }
 </style>

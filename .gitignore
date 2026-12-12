@@ -27,6 +27,11 @@ legacy-egui-Cargo.toml
 /Cargo.toml
 /Cargo.lock
 
+# 更新签名私钥（只放本地与 CI Secrets，绝不入库）
+.tauri/
+*.key
+*.key.pub
+
 # 系统文件
 .DS_Store
 Thumbs.db

@@ -169,8 +169,8 @@ defineExpose({ open: doOpen })
 .cp-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0,0,0,.35);
-  backdrop-filter: blur(2px);
+  background: rgba(4, 6, 10, .55);
+  backdrop-filter: blur(4px);
   z-index: 200;
   display: flex;
   justify-content: center;
@@ -179,10 +179,10 @@ defineExpose({ open: doOpen })
 }
 .cp-panel {
   width: min(560px, 92vw);
-  background: var(--bg-1, #fff);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 20px 50px rgba(0,0,0,.25);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -194,42 +194,43 @@ defineExpose({ open: doOpen })
   gap: 10px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);
-  color: var(--text-2);
+  color: var(--muted);
 }
 .cp-input {
   flex: 1;
   border: none;
   outline: none;
   background: none;
-  font-size: 15px;
-  color: var(--text-1);
+  font-size: 14px;
+  color: var(--text);
 }
 .cp-esc {
   font-size: 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
   padding: 2px 5px;
-  color: var(--text-2);
+  color: var(--muted);
 }
 .cp-list { overflow-y: auto; padding: 6px; }
-.cp-empty { padding: 26px; text-align: center; color: var(--text-2); font-size: 13px; }
+.cp-empty { padding: 26px; text-align: center; color: var(--muted); font-size: 13px; }
 .cp-item {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 13.5px;
+  font-size: 13px;
   min-width: 0;
+  color: var(--text-2);
 }
-.cp-active { background: rgba(127,127,127,.12); }
-.cp-icon { color: var(--text-2); flex: none; display: flex; }
+.cp-active { background: var(--panel-3); color: var(--text); }
+.cp-icon { color: var(--muted); flex: none; display: flex; }
 .cp-title { font-weight: 550; white-space: nowrap; }
 .cp-sub {
   margin-left: auto;
   font-size: 11px;
-  color: var(--text-2);
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -241,13 +242,14 @@ defineExpose({ open: doOpen })
   padding: 8px 14px;
   border-top: 1px solid var(--border);
   font-size: 11px;
-  color: var(--text-2);
+  color: var(--muted);
 }
 .cp-foot kbd {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
   padding: 1px 4px;
   margin-right: 3px;
   font-size: 10px;
+  background: var(--panel-2);
 }
 </style>

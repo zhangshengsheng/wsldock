@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useAppStore } from '@/stores/app'
+import AppIcon from '@/components/AppIcon.vue'
 
 const store = useAppStore()
 const open = ref(false)
@@ -13,7 +14,7 @@ const allTasks = computed(() => store.tasks)
     <div class="drawer-header">
       <strong>任务中心</strong>
       <div class="spacer" />
-      <button class="btn btn-sm" @click="open = false">✕</button>
+      <button class="btn btn-sm btn-icon" @click="open = false"><AppIcon name="close" :size="13" /></button>
     </div>
     <div class="drawer-body">
       <div v-for="t in allTasks" :key="t.id" class="task-item">
@@ -31,7 +32,31 @@ const allTasks = computed(() => store.tasks)
     </div>
   </div>
 
-  <button v-if="activeTasks.length && !open" class="btn btn-primary" style="position:fixed; bottom:20px; right:20px; z-index:80" @click="open = true">
-    ⏳ {{ activeTasks.length }} 个任务进行中
+  <button v-if="activeTasks.length && !open" class="task-fab" @click="open = true">
+    <span class="spinner" />
+    {{ activeTasks.length }} 个任务进行中
   </button>
 </template>
+
+<style scoped>
+.task-fab {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+}
+</style>

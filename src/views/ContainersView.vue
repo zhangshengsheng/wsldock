@@ -679,16 +679,17 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="row">
+    <div class="page-head">
       <div><div class="page-title">容器</div><div class="page-sub">管理 Docker Engine 中的容器</div></div>
-      <div class="spacer" />
-      <button class="btn btn-sm" @click="load" :disabled="loading"><AppIcon name="refresh" :size="14" /> 刷新</button>
+      <div class="page-actions">
+        <button class="btn" @click="load" :disabled="loading"><AppIcon name="refresh" :size="14" /> 刷新</button>
+      </div>
     </div>
 
-    <div v-if="error" class="error-panel" style="margin-top:12px">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
+    <div v-if="error" class="error-panel">{{ error }} <button class="btn btn-sm" @click="load">重试</button></div>
 
     <!-- 工具条 -->
-    <div class="card" style="margin-top:14px; padding:12px">
+    <div class="toolbar">
       <div class="row" style="flex-wrap:wrap">
         <input v-model="query" class="input" style="max-width:280px" placeholder="搜索名称 / 镜像 / ID" />
         <select v-model="statusFilter" class="select" style="max-width:140px">
@@ -703,11 +704,23 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div v-if="loading" class="row" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
-    <div v-else-if="!store.apiOnline" class="empty"><div class="empty-icon"><AppIcon name="containers" :size="26" /></div>引擎未连接，无法管理容器</div>
-    <div v-else-if="isEmpty" class="empty"><div class="empty-icon"><AppIcon name="containers" :size="26" /></div>暂无容器<div class="small">创建或拉取镜像后运行容器即可在此管理</div></div>
-    <div v-else-if="noResult" class="empty"><div class="empty-icon"><AppIcon name="search" :size="26" /></div>没有匹配的容器<div class="small">尝试调整搜索词或状态筛选</div></div>
-    <div v-else class="card" style="margin-top:14px; overflow-x:auto">
+    <div v-if="loading" class="row muted" style="margin:20px 0"><span class="spinner"/> 加载中...</div>
+    <div v-else-if="!store.apiOnline" class="empty">
+      <div class="empty-icon"><AppIcon name="containers" :size="24" /></div>
+      <div class="empty-title">引擎未连接</div>
+      <div class="empty-desc">请先在「系统」页启动 Docker 引擎</div>
+    </div>
+    <div v-else-if="isEmpty" class="empty">
+      <div class="empty-icon"><AppIcon name="containers" :size="24" /></div>
+      <div class="empty-title">暂无容器</div>
+      <div class="empty-desc">从镜像页运行容器，或使用应用模板一键部署</div>
+    </div>
+    <div v-else-if="noResult" class="empty">
+      <div class="empty-icon"><AppIcon name="search" :size="24" /></div>
+      <div class="empty-title">没有匹配的容器</div>
+      <div class="empty-desc">尝试调整搜索词或状态筛选</div>
+    </div>
+    <div v-else class="table-wrap">
       <table class="table">
         <thead><tr>
           <th style="width:32px"></th><th>状态</th><th>名称</th><th>镜像</th><th>端口</th><th style="width:170px">资源</th><th style="width:290px">操作</th>
@@ -1092,11 +1105,11 @@ onMounted(async () => {
 .menu-pop {
   position: fixed;
   z-index: 1000;
-  min-width: 150px;
-  background: var(--bg-1, #fff);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0,0,0,.15);
+  min-width: 168px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -1105,15 +1118,19 @@ onMounted(async () => {
   text-align: left;
   background: none;
   border: none;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
-  color: var(--text-1, #333);
+  color: var(--text-2);
   white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.menu-item:hover { background: rgba(127,127,127,.12); }
-.menu-danger { color: var(--danger, #d64545); }
+.menu-item:hover { background: var(--panel-3); color: var(--text); }
+.menu-danger { color: var(--danger); }
+.menu-danger:hover { background: var(--danger-soft); color: var(--danger); }
 
 .tab-bar {
   display: flex;
@@ -1125,22 +1142,24 @@ onMounted(async () => {
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 8px 16px;
+  padding: 8px 14px;
   font-size: 13px;
   cursor: pointer;
-  color: var(--text-2);
+  color: var(--muted);
 }
-.tab-active { color: var(--primary, #2563eb); border-bottom-color: var(--primary, #2563eb); font-weight: 600; }
+.tab:hover { color: var(--text); }
+.tab-active { color: var(--accent-2); border-bottom-color: var(--accent); font-weight: 600; }
 
 .detail-body { overflow-y: auto; padding: 4px 2px 16px; }
 .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin-top: 12px; }
 .info-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .info-label { font-size: 11px; color: var(--text-2); opacity: .75; }
 .section-head {
-  display: flex; align-items: center;
-  font-size: 12px; font-weight: 600; color: var(--text-2);
-  margin: 16px 0 8px; padding-bottom: 6px;
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+  margin: 18px 0 8px; padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
+  letter-spacing: .03em;
 }
 .mount-list { display: flex; flex-direction: column; gap: 6px; }
 .mount-item { display: flex; align-items: center; gap: 8px; }
