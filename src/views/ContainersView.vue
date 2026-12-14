@@ -26,6 +26,18 @@ const removeTarget = ref<Container[]>([])
 const killTarget = ref<Container | null>(null)
 const busy = ref(false)
 
+// 端口列：默认只展示前几个，超出折叠为 +N，点击展开
+const PORT_PREVIEW = 3
+const portsExpanded = ref<Set<string>>(new Set())
+function portList(c: Container): string[] {
+  return c.ports ? c.ports.split(',').map(s => s.trim()).filter(Boolean) : []
+}
+function togglePorts(id: string) {
+  const s = new Set(portsExpanded.value)
+  if (s.has(id)) s.delete(id); else s.add(id)
+  portsExpanded.value = s
+}
+
 // 行内操作子菜单（Teleport 到 body 固定定位，避免被表格 overflow 裁剪）
 const menuFor = ref('')
 const menuPos = ref({ x: 0, y: 0 })
@@ -807,7 +819,20 @@ onMounted(async () => {
               <span v-if="c.compose_project" class="badge badge-info small">compose: {{ c.compose_project }}</span>
             </td>
             <td class="small">{{ c.image }}</td>
-            <td class="mono small">{{ c.ports || '—' }}</td>
+            <td class="mono small">
+              <template v-if="portList(c).length">
+                <div class="ports-cell" :class="{ expanded: portsExpanded.has(c.id) }">
+                  <span
+                    v-for="(p, i) in (portsExpanded.has(c.id) ? portList(c) : portList(c).slice(0, PORT_PREVIEW))"
+                    :key="p + i" class="port-chip">{{ p }}</span>
+                  <button
+                    v-if="portList(c).length > PORT_PREVIEW"
+                    class="port-toggle"
+                    @click.stop="togglePorts(c.id)">{{ portsExpanded.has(c.id) ? '收起' : `+${portList(c).length - PORT_PREVIEW}` }}</button>
+                </div>
+              </template>
+              <span v-else>—</span>
+            </td>
             <td class="mono small">
               <template v-if="statsOn && c.state === 'running' && stats[c.id]">
                 <div>CPU {{ stats[c.id].cpu_percent.toFixed(1) }}%</div>
@@ -1173,6 +1198,29 @@ onMounted(async () => {
 
 <style scoped>
 .action-menu { position: relative; display: inline-block; }
+
+/* 端口列：折叠显示，避免端口多的容器撑开表格 */
+.ports-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 220px;
+}
+.ports-cell.expanded { max-width: 320px; }
+.port-chip { white-space: nowrap; }
+.port-toggle {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--primary, #2563eb);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.port-toggle:hover { background: rgba(127,127,127,.12); }
 .menu-pop {
   position: fixed;
   z-index: 1000;

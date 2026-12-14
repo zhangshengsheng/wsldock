@@ -96,17 +96,59 @@ pub fn run_program(program: &str, args: &[&str]) -> CmdOutcome {
 }
 
 /// 在指定的 WSL 发行版中以 root 执行一段 shell 脚本。
-/// 使用 `wsl.exe -d <distro> -u root -- bash -lc <script>` 绕过 sudo 密码。
+///
+/// 不能把脚本直接作为 `bash -lc <script>` 的参数传递：多行脚本经过
+/// Windows → wsl.exe 的命令行组装后，`$变量` / `for` 循环会被破坏
+/// （实测 `$M`、`$F1` 变为空串）。这里先写入 Windows 临时文件，
+/// 再用 `/mnt/<盘符>/...` 路径交给 WSL 内的 bash 执行。
 pub fn run_in_distro(distro: &str, script: &str) -> CmdOutcome {
-    run_program(
-        "wsl.exe",
-        &["-d", distro, "-u", "root", "--", "bash", "-lc", script],
-    )
+    run_script_in_distro(distro, true, script)
+}
+
+/// `C:\Users\x\a.sh` -> `/mnt/c/Users/x/a.sh`
+fn win_path_to_wsl(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let bytes = s.as_bytes();
+    if bytes.len() > 2 && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return format!("/mnt/{}/{}", drive, &s[3..]);
+    }
+    s
+}
+
+fn run_script_in_distro(distro: &str, as_root: bool, script: &str) -> CmdOutcome {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let path = std::env::temp_dir().join(format!(
+        "wsldock-script-{}-{}.sh",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let body = script.replace("\r\n", "\n");
+    if let Err(e) = std::fs::write(&path, body) {
+        return CmdOutcome {
+            success: false,
+            code: None,
+            stdout: String::new(),
+            stderr: format!("写入临时脚本失败: {}", e),
+        };
+    }
+
+    let wsl_path = win_path_to_wsl(&path);
+    let mut args = vec!["-d", distro];
+    if as_root {
+        args.extend_from_slice(&["-u", "root"]);
+    }
+    args.extend_from_slice(&["--", "bash", &wsl_path]);
+    let out = run_program("wsl.exe", &args);
+    let _ = std::fs::remove_file(&path);
+    out
 }
 
 /// 以当前默认用户登录 WSL 执行命令（用于 docker 等无需 root 的场景）。
 pub fn run_in_distro_as_user(distro: &str, script: &str) -> CmdOutcome {
-    run_program("wsl.exe", &["-d", distro, "--", "bash", "-lc", script])
+    run_script_in_distro(distro, false, script)
 }
 
 /// 流式运行命令：逐步把输出行通过回调推送给 UI（用于安装向导显示进度）。

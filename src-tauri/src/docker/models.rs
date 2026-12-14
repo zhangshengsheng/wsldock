@@ -2,6 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 把 JSON null 当作空数组处理（Docker 对无标签/悬空对象会返回 null）。
+fn de_null_vec<'de, D>(d: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Container {
     #[serde(rename = "Id", default)]
@@ -77,7 +85,8 @@ impl Container {
 pub struct Image {
     #[serde(rename = "Id", default)]
     pub id: String,
-    #[serde(rename = "RepoTags", default)]
+    // 悬空镜像的 RepoTags 会是 null，直接反序列化成 Vec 会让整个列表解析失败
+    #[serde(rename = "RepoTags", default, deserialize_with = "de_null_vec")]
     pub repo_tags: Vec<String>,
     #[serde(rename = "Size", default)]
     pub size: i64,
