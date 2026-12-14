@@ -150,8 +150,8 @@ npx tauri build --no-bundle   # 仅 exe
 # 产物：src-tauri/target/release/wsldock.exe
 
 npx tauri build               # exe + MSI 安装包（含自动更新产物）
-# 产物：src-tauri/target/release/bundle/msi/wsldock_1.0.2_x64_zh-CN.msi
-# 更新签名：同目录下的 wsldock_1.0.2_x64_zh-CN.msi.sig（需配置签名私钥）
+# 产物：src-tauri/target/release/bundle/msi/wsldock_1.0.3_x64_zh-CN.msi
+# 更新签名：同目录下的 wsldock_1.0.3_x64_zh-CN.msi.sig（需配置签名私钥）
 ```
 
 `tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`，
@@ -162,7 +162,7 @@ npx tauri build               # exe + MSI 安装包（含自动更新产物）
 `.github/workflows/build.yml` 已配置 CI：
 
 - **push 到 main / PR**：Windows runner 自动执行前端类型检查 + Tauri 构建，产物（MSI + exe）上传到 Actions Artifacts
-- **打 `v*` 标签**（如 `v1.0.2`）：额外构建签名更新包、生成 `latest.json`，并创建 GitHub Release
+- **打 `v*` 标签**（如 `v1.0.3`）：额外构建签名更新包、生成 `latest.json`，并创建 GitHub Release
 
 正式版发布前，需要在仓库 **Settings → Secrets and variables → Actions** 添加更新签名私钥：
 
@@ -174,7 +174,7 @@ npx tauri build               # exe + MSI 安装包（含自动更新产物）
 本地打标签发布：
 
 ```bash
-git tag v1.0.2 && git push origin v1.0.2   # 推送后 CI 自动出 Release + latest.json
+git tag v1.0.3 && git push origin v1.0.3   # 推送后 CI 自动出 Release + latest.json
 ```
 
 > 私钥与公钥必须成对：公钥已写入 `tauri.conf.json` 的 `plugins.updater.pubkey`。
