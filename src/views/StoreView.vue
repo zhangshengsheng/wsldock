@@ -1,19 +1,216 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import type { RunPrefill } from '@/components/RunContainerDialog.vue'
 import { call, errorText } from '@/services/tauri'
 import { useAppStore } from '@/stores/app'
 import { apps, categories, countByCategory } from '@/data/apps'
-import type { CategoryId, StoreApp } from '@/data/apps'
+import type { AppPrefill, CategoryId, StoreApp } from '@/data/apps'
 
 const store = useAppStore()
+const router = useRouter()
 
+/** 本地精选目录 / Docker Hub 云端搜索 / Portainer 模板源 */
+const source = ref<'local' | 'cloud' | 'portainer'>('local')
 const query = ref('')
 const activeCategory = ref<CategoryId | 'all'>('all')
 const onlyFeatured = ref(false)
 const deployingKey = ref('')
+
+// ==================== Docker Hub 公共镜像搜索 ====================
+interface HubResult {
+  name: string
+  description: string
+  stars: number
+  pulls: number
+  official: boolean
+  updated: string
+}
+interface HubResponse {
+  query: string
+  count: number
+  hasMore: boolean
+  results: HubResult[]
+}
+
+const hubQuery = ref('')
+const hubSort = ref<'pulls' | 'stars' | 'name'>('pulls')
+const hubResults = ref<HubResult[]>([])
+const hubCount = ref(0)
+const hubPage = ref(1)
+const hubHasMore = ref(false)
+const hubLoading = ref(false)
+const hubSearched = ref(false)
+const hubError = ref('')
+const hotKeywords = ['nginx', 'redis', 'postgres', 'ollama', 'jellyfin', 'minecraft', 'portainer', 'node']
+
+let hubSeq = 0
+let hubTimer: ReturnType<typeof setTimeout> | null = null
+
+const sortedHubResults = computed(() => {
+  const list = [...hubResults.value]
+  if (hubSort.value === 'pulls') list.sort((a, b) => b.pulls - a.pulls)
+  else if (hubSort.value === 'stars') list.sort((a, b) => b.stars - a.stars)
+  else list.sort((a, b) => a.name.localeCompare(b.name))
+  return list
+})
+
+function formatCount(n: number) {
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1)}亿`
+  if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
+  return String(n)
+}
+
+async function searchHub(reset = true) {
+  const q = hubQuery.value.trim()
+  if (!q) {
+    hubResults.value = []
+    hubSearched.value = false
+    hubError.value = ''
+    return
+  }
+  if (reset) hubPage.value = 1
+  const seq = ++hubSeq
+  hubLoading.value = true
+  hubError.value = ''
+  try {
+    const r = await call<HubResponse>('dockerhub_search', {
+      query: q, page: hubPage.value, pageSize: 30,
+    })
+    if (seq !== hubSeq) return
+    hubResults.value = reset ? (r.results || []) : [...hubResults.value, ...(r.results || [])]
+    hubCount.value = r.count || 0
+    hubHasMore.value = !!r.hasMore
+    hubSearched.value = true
+  } catch (e) {
+    if (seq !== hubSeq) return
+    hubError.value = errorText(e)
+    hubResults.value = []
+    hubSearched.value = true
+  } finally {
+    if (seq === hubSeq) hubLoading.value = false
+  }
+}
+
+function onHubInputEvent(e: Event) {
+  hubQuery.value = (e.target as HTMLInputElement).value
+  if (hubTimer) clearTimeout(hubTimer)
+  hubTimer = setTimeout(() => { void searchHub(true) }, 350)
+}
+
+const hubSortLabel = computed(() =>
+  hubSort.value === 'pulls' ? '拉取数' : hubSort.value === 'stars' ? '星标数' : '名称'
+)
+
+function quickSearch(kw: string) {
+  hubQuery.value = kw
+  void searchHub(true)
+}
+
+function loadMoreHub() {
+  if (!hubHasMore.value || hubLoading.value) return
+  hubPage.value += 1
+  void searchHub(false)
+}
+
+onUnmounted(() => {
+  if (hubTimer) clearTimeout(hubTimer)
+})
+
+// ==================== Portainer v3 模板源 ====================
+interface PortainerTemplate {
+  id: string
+  title: string
+  description: string
+  type: number
+  image: string
+  categories: string[]
+  ports: Array<{ host: string; container: string }>
+  volumes: Array<{ host: string; container: string; ro: boolean }>
+  env: Array<{ key: string; value: string }>
+  command: string
+  restartPolicy: string
+  privileged: boolean
+  tty: boolean
+  note: string
+  stackfile: string
+}
+interface PortainerResponse {
+  count: number
+  templates: PortainerTemplate[]
+}
+
+const ptQuery = ref('')
+const ptCategory = ref('all')
+const ptType = ref<'all' | 'container' | 'stack'>('all')
+const ptItems = ref<PortainerTemplate[]>([])
+const ptLoading = ref(false)
+const ptError = ref('')
+const ptLoaded = ref(false)
+
+const ptCategories = computed(() => {
+  const set = new Set<string>()
+  ptItems.value.forEach(t => t.categories.forEach(c => set.add(c)))
+  return [...set].sort((a, b) => a.localeCompare(b)).slice(0, 20)
+})
+
+const visiblePtItems = computed(() => {
+  const q = ptQuery.value.trim().toLowerCase()
+  return ptItems.value.filter((t) => {
+    if (ptType.value === 'container' && t.type !== 1) return false
+    if (ptType.value === 'stack' && t.type !== 2) return false
+    if (ptCategory.value !== 'all' && !t.categories.includes(ptCategory.value)) return false
+    if (!q) return true
+    return [t.title, t.description, t.image, ...t.categories].some(s => s.toLowerCase().includes(q))
+  })
+})
+
+async function loadPortainer(force = false) {
+  if (ptLoading.value) return
+  ptLoading.value = true
+  ptError.value = ''
+  try {
+    const r = await call<PortainerResponse>('portainer_templates', { force })
+    ptItems.value = r.templates || []
+    ptLoaded.value = true
+  } catch (e) {
+    ptError.value = errorText(e)
+  } finally {
+    ptLoading.value = false
+  }
+}
+
+function switchSource(next: typeof source.value) {
+  source.value = next
+  if (next === 'portainer' && !ptLoaded.value && !ptLoading.value) void loadPortainer()
+}
+
+function installPortainer(t: PortainerTemplate) {
+  // Stack 模板：把 compose 内容交给 Compose 页，用户确认后再创建项目
+  if (t.type === 2) {
+    try {
+      sessionStorage.setItem('wsldock_compose_import', t.stackfile)
+      router.push({ name: 'compose' })
+      store.toast(`已载入「${t.title}」，请在 Compose 弹窗中确认创建`, 'info')
+    } catch (e) {
+      store.toast(`载入 Stack 失败：${errorText(e)}`, 'err')
+    }
+    return
+  }
+  const slug = t.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'
+  return installImage(`pt:${t.id}`, t.image, slug, {
+    name: slug,
+    ports: t.ports.map(p => ({ ...p })),
+    binds: t.volumes.map(v => ({ ...v })),
+    envs: t.env.map(e => ({ ...e })),
+    cmdText: t.command,
+    restart_policy: t.restartPolicy || 'unless-stopped',
+    privileged: t.privileged,
+    tty: t.tty,
+  })
+}
 
 const featuredApps = computed(() => apps.filter(a => a.featured).slice(0, 8))
 const currentCategory = computed(() => categories.find(c => c.id === activeCategory.value))
@@ -38,18 +235,18 @@ function chooseCategory(id: CategoryId | 'all') {
   activeCategory.value = id
 }
 
-async function deploy(app: StoreApp) {
+/** 查本地镜像 → 缺失则拉取 → 打开可编辑的创建容器弹窗 */
+async function installImage(key: string, image: string, displayName: string, prefill: AppPrefill) {
   if (deployingKey.value) return
-  // 商店里的镜像可能尚未拉取：先查本地，缺失时自动拉取（走已配置的加速前缀）
-  deployingKey.value = app.key
+  deployingKey.value = key
   try {
     const images = await call<{ name: string }[]>('docker_list_images', {})
-    const wanted = app.image.includes(':') ? app.image : `${app.image}:latest`
-    const exists = images.some(i => i.name === app.image || i.name === wanted)
+    const wanted = image.includes(':') ? image : `${image}:latest`
+    const exists = images.some(i => i.name === image || i.name === wanted)
     if (!exists) {
-      store.toast(`首次安装「${app.name}」，正在拉取镜像 ${app.image}…`, 'info')
-      await call<string[]>('docker_pull_image', { image: app.image })
-      store.toast(`镜像 ${app.image} 拉取完成`, 'ok')
+      store.toast(`首次安装「${displayName}」，正在拉取镜像 ${image}…`, 'info')
+      await call<string[]>('docker_pull_image', { image })
+      store.toast(`镜像 ${image} 拉取完成`, 'ok')
     }
   } catch (e) {
     store.toast(`镜像拉取失败：${errorText(e)}`, 'err')
@@ -57,22 +254,32 @@ async function deploy(app: StoreApp) {
     return
   }
   deployingKey.value = ''
-  runImage.value = app.image
+  runImage.value = image
   runPrefill.value = {
-    name: app.prefill.name || app.key,
-    cmdText: app.prefill.cmdText || '',
-    envs: [...(app.prefill.envs || [])],
-    binds: [...(app.prefill.binds || [])],
-    ports: [...(app.prefill.ports || [])],
-    restart_policy: app.prefill.restart_policy || 'unless-stopped',
-    working_dir: app.prefill.working_dir || '',
-    network: app.prefill.network || 'default',
-    auto_remove: app.prefill.auto_remove || false,
-    privileged: app.prefill.privileged || false,
-    tty: app.prefill.tty || false,
-    gpus: app.prefill.gpus || false,
+    name: prefill.name || displayName,
+    cmdText: prefill.cmdText || '',
+    envs: [...(prefill.envs || [])],
+    binds: [...(prefill.binds || [])],
+    ports: [...(prefill.ports || [])],
+    restart_policy: prefill.restart_policy || 'unless-stopped',
+    working_dir: prefill.working_dir || '',
+    network: prefill.network || 'default',
+    auto_remove: prefill.auto_remove || false,
+    privileged: prefill.privileged || false,
+    tty: prefill.tty || false,
+    gpus: prefill.gpus || false,
   } as RunPrefill
   runOpen.value = true
+}
+
+function deploy(app: StoreApp) {
+  return installImage(app.key, app.image, app.name, app.prefill)
+}
+
+function installHub(r: HubResult) {
+  const short = r.name.split('/').pop() || 'app'
+  const name = short.replace(/[^a-zA-Z0-9_.-]/g, '-') || 'app'
+  return installImage(`hub:${r.name}`, r.name, short, { name })
 }
 
 const runOpen = ref(false)
@@ -89,15 +296,22 @@ function onDone() {
     <div class="page-head">
       <div>
         <div class="page-title">应用商店</div>
-        <div class="page-sub">按分类浏览精选自托管应用，一键拉取镜像并创建容器</div>
+        <div class="page-sub">分类浏览精选应用，或搜索 Docker Hub 公共镜像一键部署</div>
       </div>
       <div class="page-actions">
-        <span class="tag">{{ apps.length }} 款应用 · {{ categories.length }} 个分类</span>
+        <div class="seg">
+          <button class="seg-item" :class="{ active: source === 'local' }" @click="switchSource('local')">本地目录</button>
+          <button class="seg-item" :class="{ active: source === 'cloud' }" @click="switchSource('cloud')">云端搜索</button>
+          <button class="seg-item" :class="{ active: source === 'portainer' }" @click="switchSource('portainer')">Portainer 模板</button>
+        </div>
+        <span v-if="source === 'local'" class="tag">{{ apps.length }} 款应用 · {{ categories.length }} 个分类</span>
+        <span v-else-if="source === 'cloud'" class="tag">Docker Hub 公共镜像</span>
+        <span v-else class="tag">500+ 社区模板</span>
       </div>
     </div>
 
     <!-- 精选区 -->
-    <div v-if="showFeatured" class="featured">
+    <div v-if="source === 'local' && showFeatured" class="featured">
       <div class="section-head">
         <AppIcon name="star" :size="14" />
         <span>本周精选</span>
@@ -123,9 +337,9 @@ function onDone() {
       </div>
     </div>
 
-    <div class="store-layout">
+    <div class="store-layout" :class="{ 'cloud-mode': source === 'cloud' }">
       <!-- 分类侧栏 -->
-      <aside class="cat-rail">
+      <aside v-if="source === 'local'" class="cat-rail">
         <div class="rail-title">应用分类</div>
         <button
           class="cat-item"
@@ -153,8 +367,8 @@ function onDone() {
         </div>
       </aside>
 
-      <!-- 应用列表 -->
-      <section class="store-main">
+      <!-- 本地应用列表 -->
+      <section v-if="source === 'local'" class="store-main">
         <div class="toolbar">
           <div class="search-box search-field">
             <AppIcon name="search" :size="14" />
@@ -215,6 +429,184 @@ function onDone() {
 
         <div class="small muted foot-note">
           挂载卷（如 <code class="mono">postgres-data</code>）会以 Docker 命名卷自动创建；安装前可在弹窗中修改端口、环境变量、挂载与启动参数。带 <AppIcon name="shield" :size="11" /> 的条目请留意部署提示。
+        </div>
+      </section>
+
+      <!-- Docker Hub 云端搜索 -->
+      <section v-else-if="source === 'cloud'" class="store-main cloud-main">
+        <div class="toolbar">
+          <div class="search-box search-field">
+            <AppIcon name="search" :size="14" />
+            <input
+              :value="hubQuery"
+              class="input"
+              placeholder="搜索 Docker Hub 公共镜像，如 ollama…"
+              @input="onHubInputEvent"
+              @keyup.enter="searchHub(true)"
+            />
+          </div>
+          <button
+            class="btn btn-sm btn-primary"
+            :disabled="hubLoading || !hubQuery.trim()"
+            @click="searchHub(true)"
+          >
+            <AppIcon v-if="hubLoading" name="refresh" :size="12" />
+            {{ hubLoading ? '搜索中' : '搜索' }}
+          </button>
+          <div class="spacer" />
+          <span class="small muted">排序</span>
+          <select v-model="hubSort" class="select sort-select">
+            <option value="pulls">拉取数最多</option>
+            <option value="stars">星标数最多</option>
+            <option value="name">名称 A-Z</option>
+          </select>
+        </div>
+
+        <div v-if="!hubSearched" class="hot-block">
+          <div class="small muted">热门关键词</div>
+          <div class="hot-chips">
+            <button v-for="kw in hotKeywords" :key="kw" class="hot-chip" @click="quickSearch(kw)">{{ kw }}</button>
+          </div>
+          <div class="small muted hot-tip">
+            星标数与拉取数来自 Docker Hub 公开数据，可作为判断镜像热度与常用程度的客观参考。
+          </div>
+        </div>
+
+        <div v-if="hubError" class="hub-error">
+          <AppIcon name="shield" :size="13" />
+          <span>{{ hubError }}</span>
+          <button class="btn btn-sm" @click="searchHub(true)">重试</button>
+        </div>
+
+        <div v-if="hubSearched && !hubError" class="result-head">
+          <div class="result-title">搜索结果</div>
+          <span class="small muted">
+            找到 {{ formatCount(hubCount) }} 个匹配仓库 · 当前按{{ hubSortLabel }}排序
+          </span>
+        </div>
+
+        <div v-if="hubLoading" class="hub-loading">
+          <span class="spinner" /> 正在搜索 Docker Hub…
+        </div>
+
+        <div v-if="sortedHubResults.length" class="hub-grid">
+          <div v-for="r in sortedHubResults" :key="r.name" class="hub-card">
+            <div class="row" style="gap:7px">
+              <span class="hub-name mono">{{ r.name }}</span>
+              <span v-if="r.official" class="badge badge-ok">官方</span>
+              <div class="spacer" />
+              <button
+                class="btn btn-sm btn-primary"
+                :disabled="deployingKey === `hub:${r.name}`"
+                @click="installHub(r)"
+              >
+                {{ deployingKey === `hub:${r.name}` ? '拉取中' : '安装' }}
+              </button>
+            </div>
+            <div class="small muted hub-desc">{{ r.description || '暂无描述' }}</div>
+            <div class="hub-stats">
+              <span title="星标数"><AppIcon name="star" :size="12" /> {{ formatCount(r.stars) }} 星标</span>
+              <span title="拉取数"><AppIcon name="download" :size="12" /> {{ formatCount(r.pulls) }} 拉取</span>
+              <span v-if="r.updated" class="muted" title="最后更新">{{ r.updated.slice(0, 10) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="hubSearched && !hubLoading && !hubError" class="empty">
+          <div class="empty-icon"><AppIcon name="search" :size="22" /></div>
+          <div class="empty-title">没有找到匹配的公共镜像</div>
+          <div class="empty-desc">换个关键词试试，例如 nginx、python、ollama</div>
+        </div>
+
+        <div v-if="hubHasMore && !hubLoading" class="more-row">
+          <button class="btn btn-sm" @click="loadMoreHub">加载更多</button>
+        </div>
+
+        <div class="small muted foot-note">
+          安装时会自动拉取缺失镜像并打开参数弹窗；部署前请确认镜像来源与许可，谨慎使用非官方镜像。
+        </div>
+      </section>
+
+      <!-- Portainer v3 社区模板 -->
+      <section v-else class="store-main">
+        <div class="toolbar">
+          <div class="search-box search-field">
+            <AppIcon name="search" :size="14" />
+            <input v-model="ptQuery" class="input" placeholder="搜索 500+ 社区模板…" />
+          </div>
+          <div class="seg">
+            <button class="seg-item" :class="{ active: ptType === 'all' }" @click="ptType = 'all'">全部</button>
+            <button class="seg-item" :class="{ active: ptType === 'container' }" @click="ptType = 'container'">容器</button>
+            <button class="seg-item" :class="{ active: ptType === 'stack' }" @click="ptType = 'stack'">Stack</button>
+          </div>
+          <button class="btn btn-sm" :disabled="ptLoading" @click="loadPortainer(true)">
+            <AppIcon name="refresh" :size="12" /> 刷新源
+          </button>
+        </div>
+
+        <div v-if="ptCategories.length" class="pt-cats">
+          <button class="cat-chip" :class="{ active: ptCategory === 'all' }" @click="ptCategory = 'all'">全部分类</button>
+          <button
+            v-for="c in ptCategories"
+            :key="c"
+            class="cat-chip"
+            :class="{ active: ptCategory === c }"
+            @click="ptCategory = c"
+          >{{ c }}</button>
+        </div>
+
+        <div class="result-head">
+          <div class="result-title">Portainer 模板</div>
+          <span class="small muted">
+            共 {{ ptItems.length }} 个 · 当前显示 {{ visiblePtItems.length }} 个 · 来源 Lissy93/portainer-templates
+          </span>
+        </div>
+
+        <div v-if="ptError" class="hub-error">
+          <AppIcon name="shield" :size="13" />
+          <span>{{ ptError }}</span>
+          <button class="btn btn-sm" @click="loadPortainer(true)">重试</button>
+        </div>
+
+        <div v-if="ptLoading" class="hub-loading"><span class="spinner" /> 正在加载模板源…</div>
+
+        <div v-if="visiblePtItems.length" class="tpl-grid">
+          <div v-for="t in visiblePtItems" :key="t.id" class="tpl-card pt-card">
+            <div class="tpl-icon"><AppIcon :name="t.type === 2 ? 'compose' : 'package'" :size="18" /></div>
+            <div class="tpl-body">
+              <div class="row" style="gap:6px">
+                <span class="tpl-name">{{ t.title }}</span>
+                <span class="mini-tag">{{ t.type === 2 ? 'Stack' : '容器' }}</span>
+                <div class="spacer" />
+                <button
+                  class="btn btn-sm btn-primary"
+                  :disabled="deployingKey === `pt:${t.id}`"
+                  @click="installPortainer(t)"
+                >
+                  {{ deployingKey === `pt:${t.id}` ? '拉取中' : '安装' }}
+                </button>
+              </div>
+              <div class="small muted tpl-desc">{{ t.description || '暂无描述' }}</div>
+              <div v-if="t.categories.length" class="tag-row">
+                <span v-for="c in t.categories.slice(0, 3)" :key="c" class="mini-tag cat-tag">{{ c }}</span>
+              </div>
+              <code class="tpl-image mono">{{ t.type === 2 ? 'Compose Stack' : (t.image || '未指定镜像') }}</code>
+              <div v-if="t.note" class="app-note">
+                <AppIcon name="shield" :size="11" />
+                <span>{{ t.note }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="!ptLoading && !ptError" class="empty">
+          <div class="empty-icon"><AppIcon name="layers" :size="22" /></div>
+          <div class="empty-title">没有匹配的模板</div>
+          <div class="empty-desc">换个关键词，或切换分类 / 类型筛选</div>
+        </div>
+
+        <div class="small muted foot-note">
+          容器模板会打开参数弹窗，可修改端口、环境变量与挂载；Stack 模板将跳转到 Compose 页，确认后再创建项目。模板由社区维护，部署前请自行审阅内容。
         </div>
       </section>
     </div>
@@ -413,6 +805,77 @@ function onDone() {
 .tone-dev .cat-tag, .tone-dev .install-hint { color: var(--success); }
 .tone-tools .cat-tag, .tone-tools .install-hint { color: var(--warning); }
 .tone-games .cat-tag, .tone-games .install-hint { color: var(--danger); }
+
+/* ---------- Docker Hub 云端搜索 ---------- */
+.cloud-mode { grid-template-columns: 1fr; }
+.sort-select { width: 132px; height: 30px; font-size: 12px; }
+.hot-block {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 14px; margin-bottom: 14px;
+}
+.hot-chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 9px 0 8px; }
+.hot-chip {
+  padding: 4px 11px; border-radius: 14px; cursor: pointer;
+  background: var(--bg-2); border: 1px solid var(--border);
+  color: var(--text-2); font-size: 11.5px;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.hot-chip:hover {
+  background: var(--accent-soft); border-color: var(--border-accent);
+  color: var(--accent-2);
+}
+.hot-tip { font-size: 11px; }
+.hub-error {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; margin-bottom: 12px;
+  background: var(--danger-soft); color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 26%, transparent);
+  border-radius: 8px; font-size: 12px;
+}
+.hub-error .spacer { flex: 1; }
+.hub-loading {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 0 14px; font-size: 12px; color: var(--muted);
+}
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+.hub-card {
+  display: flex; flex-direction: column; gap: 7px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 12px 13px;
+}
+.hub-name { font-size: 12.5px; font-weight: 600; word-break: break-all; }
+.hub-desc { line-height: 1.45; min-height: 32px; }
+.hub-stats {
+  display: flex; flex-wrap: wrap; gap: 14px;
+  font-size: 11px; color: var(--text-2);
+}
+.hub-stats span { display: flex; align-items: center; gap: 4px; }
+.hub-stats .app-icon { color: var(--muted); }
+.more-row { display: flex; justify-content: center; margin-top: 14px; }
+
+/* ---------- Portainer 模板 ---------- */
+.pt-cats {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  margin-bottom: 13px;
+}
+.cat-chip {
+  padding: 3px 9px; border-radius: 12px; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--border);
+  color: var(--muted); font-size: 11px;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.cat-chip:hover { color: var(--text); border-color: var(--border-accent); }
+.cat-chip.active {
+  background: var(--accent-soft); color: var(--accent-2);
+  border-color: var(--border-accent);
+}
+.pt-card { cursor: default; }
+.pt-card:hover { transform: none; }
+.pt-card .btn-sm { flex: none; }
 
 @media (max-width: 880px) {
   .store-layout { grid-template-columns: 1fr; }

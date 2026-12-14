@@ -514,6 +514,18 @@ onMounted(async () => {
     const home = await call<DirListing>('compose_list_dir', { path: null })
     homeDir.value = home.path
   } catch { /* 发行版未就绪时忽略 */ }
+  // 从应用商店的 Stack 模板跳转过来：自动载入 Compose 内容并打开新建弹窗
+  try {
+    const imported = sessionStorage.getItem('wsldock_compose_import')
+    if (imported) {
+      sessionStorage.removeItem('wsldock_compose_import')
+      newName.value = 'imported-app'
+      newTemplate.value = 'blank'
+      pendingImportYaml.value = imported
+      if (!newDir.value) newDir.value = homeDir.value
+      newOpen.value = true
+    }
+  } catch { /* sessionStorage 不可用时忽略 */ }
 })
 </script>
 

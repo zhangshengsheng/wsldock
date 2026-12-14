@@ -1,5 +1,7 @@
 pub mod docker;
+pub mod hub;
 pub mod migration;
+pub mod templates;
 pub mod proxy;
 pub mod system;
 

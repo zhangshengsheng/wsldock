@@ -192,6 +192,9 @@ pub fn run() {
             commands::docker::compose_write_file,
             commands::docker::compose_list_dir,
             commands::docker::compose_validate,
+            // hub（Docker Hub 搜索 / Portainer 模板源）
+            commands::hub::dockerhub_search,
+            commands::templates::portainer_templates,
             // migration
             commands::migration::dd_detect,
             commands::migration::dd_migrate,
