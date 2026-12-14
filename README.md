@@ -33,7 +33,7 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 ### 应用商店 Store
 - **本地目录**：8 个分类（工作办公 / 影音娱乐 / AI 智能 / 开发编码 / 实用工具 / 下载传输 / 效率提升 / 游戏娱乐），52 款精选应用，按关键词、标签与分类筛选
 - **云端搜索**：调用 Docker Hub 公开接口 `GET /v2/search/repositories/?query=...` 搜索公共镜像，展示星标数、拉取数与官方标记；可按拉取数 / 星标数排序，判断镜像热度
-- **Portainer 模板源**：内置 [Lissy93/portainer-templates](https://github.com/Lissy93/portainer-templates) 的 500+ 个 v3 模板，支持关键词、分类、容器/Stack 类型筛选；容器模板复用「运行容器」弹窗，Stack 模板跳转到 Compose 页确认后创建项目。模板列表缓存 6 小时，可手动刷新；主源不可达时自动切换 CDN 镜像
+- **Portainer 模板源**：内置 [Lissy93/portainer-templates](https://github.com/Lissy93/portainer-templates) 的 500+ 个 v3 模板，支持关键词、分类、容器/Stack 类型筛选；容器模板复用「运行容器」弹窗，Stack 模板自动下载对应仓库的 Compose 文件后跳转到 Compose 页确认创建。模板列表缓存 6 小时，可手动刷新；内置 7 个候选源（raw / jsdelivr / ghproxy 加速镜像）依次回退，成功的源会被记住；也可在页面里配置自定义源 URL（支持自托管 `lissy93/portainer-templates` 容器）
 - 三者均复用同一套部署流程：镜像缺失时自动拉取，端口、环境变量、挂载等参数安装前可完整修改
 
 ### 系统 System

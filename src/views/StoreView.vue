@@ -135,6 +135,10 @@ interface PortainerTemplate {
   privileged: boolean
   tty: boolean
   note: string
+  /** Stack 模板：Compose 文件所在仓库与相对路径（部署时按需拉取） */
+  stackRepo: string
+  stackPath: string
+  /** 个别来源直接内联的 Compose 内容 */
   stackfile: string
 }
 interface PortainerResponse {
@@ -149,6 +153,10 @@ const ptItems = ref<PortainerTemplate[]>([])
 const ptLoading = ref(false)
 const ptError = ref('')
 const ptLoaded = ref(false)
+/** 自定义模板源（该列表支持自托管）；为空时用内置候选源 */
+const ptSourceUrl = ref((() => {
+  try { return localStorage.getItem('wsldock_template_source') || '' } catch { return '' }
+})())
 
 const ptCategories = computed(() => {
   const set = new Set<string>()
@@ -172,7 +180,10 @@ async function loadPortainer(force = false) {
   ptLoading.value = true
   ptError.value = ''
   try {
-    const r = await call<PortainerResponse>('portainer_templates', { force })
+    const r = await call<PortainerResponse>('portainer_templates', {
+      force,
+      sourceUrl: ptSourceUrl.value.trim() || null,
+    })
     ptItems.value = r.templates || []
     ptLoaded.value = true
   } catch (e) {
@@ -187,23 +198,34 @@ function switchSource(next: typeof source.value) {
   if (next === 'portainer' && !ptLoaded.value && !ptLoading.value) void loadPortainer()
 }
 
-function installPortainer(t: PortainerTemplate) {
-  // Stack 模板：把 compose 内容交给 Compose 页，用户确认后再创建项目
-  if (t.type === 2) {
+function savePtSource() {
+  try { localStorage.setItem('wsldock_template_source', ptSourceUrl.value.trim()) } catch { /* 忽略 */ }
+  void loadPortainer(true)
+}
+
+async function installPortainer(t: PortainerTemplate) {
+  // Stack 模板（type 2/3）：stackfile 通常是仓库相对路径，需按需下载 Compose 内容
+  if (t.type !== 1) {
+    deployingKey.value = `pt:${t.id}`
     try {
-      sessionStorage.setItem('wsldock_compose_import', t.stackfile)
+      const yaml = t.stackfile
+        || await call<string>('portainer_stack_yaml', { repoUrl: t.stackRepo, stackPath: t.stackPath })
+      sessionStorage.setItem('wsldock_compose_import', yaml)
       router.push({ name: 'compose' })
       store.toast(`已载入「${t.title}」，请在 Compose 弹窗中确认创建`, 'info')
     } catch (e) {
       store.toast(`载入 Stack 失败：${errorText(e)}`, 'err')
+    } finally {
+      deployingKey.value = ''
     }
     return
   }
   const slug = t.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'
   return installImage(`pt:${t.id}`, t.image, slug, {
     name: slug,
-    ports: t.ports.map(p => ({ ...p })),
-    binds: t.volumes.map(v => ({ ...v })),
+    // "80/tcp" 这类只写容器端口的条目不发布到宿主机，直接过滤
+    ports: t.ports.filter(p => p.host).map(p => ({ ...p })),
+    binds: t.volumes.filter(v => v.host).map(v => ({ ...v })),
     envs: t.env.map(e => ({ ...e })),
     cmdText: t.command,
     restart_policy: t.restartPolicy || 'unless-stopped',
@@ -544,6 +566,16 @@ function onDone() {
           </button>
         </div>
 
+        <div class="pt-source">
+          <input
+            v-model="ptSourceUrl"
+            class="input"
+            placeholder="自定义模板源 URL（可选，支持自托管 http://主机:端口/templates.json）"
+            @keyup.enter="savePtSource"
+          />
+          <button class="btn btn-sm" :disabled="ptLoading" @click="savePtSource">保存并刷新</button>
+        </div>
+
         <div v-if="ptCategories.length" class="pt-cats">
           <button class="cat-chip" :class="{ active: ptCategory === 'all' }" @click="ptCategory = 'all'">全部分类</button>
           <button
@@ -590,7 +622,9 @@ function onDone() {
               <div v-if="t.categories.length" class="tag-row">
                 <span v-for="c in t.categories.slice(0, 3)" :key="c" class="mini-tag cat-tag">{{ c }}</span>
               </div>
-              <code class="tpl-image mono">{{ t.type === 2 ? 'Compose Stack' : (t.image || '未指定镜像') }}</code>
+              <code class="tpl-image mono" :title="t.type !== 1 ? t.stackPath : ''">
+                {{ t.type !== 1 ? (t.stackPath || '内联 Compose') : (t.image || '未指定镜像') }}
+              </code>
               <div v-if="t.note" class="app-note">
                 <AppIcon name="shield" :size="11" />
                 <span>{{ t.note }}</span>
@@ -858,6 +892,14 @@ function onDone() {
 .more-row { display: flex; justify-content: center; margin-top: 14px; }
 
 /* ---------- Portainer 模板 ---------- */
+.pt-source {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 13px;
+}
+.pt-source .input {
+  flex: 1; min-width: 0; max-width: 560px;
+  height: 30px; font-size: 12px;
+}
 .pt-cats {
   display: flex; flex-wrap: wrap; gap: 6px;
   margin-bottom: 13px;

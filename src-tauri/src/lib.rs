@@ -195,6 +195,7 @@ pub fn run() {
             // hub（Docker Hub 搜索 / Portainer 模板源）
             commands::hub::dockerhub_search,
             commands::templates::portainer_templates,
+            commands::templates::portainer_stack_yaml,
             // migration
             commands::migration::dd_detect,
             commands::migration::dd_migrate,
