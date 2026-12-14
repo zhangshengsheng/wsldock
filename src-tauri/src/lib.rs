@@ -19,14 +19,35 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// 托盘图标：左键唤起窗口，右键菜单「显示主界面 / 退出」。
+/// 托盘图标：左键唤起窗口，右键菜单提供快速入口、检查更新与退出。
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tauri::Emitter;
 
-    let show = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
+    let nav_containers = MenuItem::with_id(app, "nav-containers", "容器", true, None::<&str>)?;
+    let nav_images = MenuItem::with_id(app, "nav-images", "镜像", true, None::<&str>)?;
+    let nav_compose = MenuItem::with_id(app, "nav-compose", "Compose 项目", true, None::<&str>)?;
+    let nav_logs = MenuItem::with_id(app, "nav-logs", "日志中心", true, None::<&str>)?;
+    let nav_settings = MenuItem::with_id(app, "nav-settings", "设置", true, None::<&str>)?;
+    let quick = Submenu::with_items(
+        app,
+        "快速打开",
+        true,
+        &[&nav_containers, &nav_images, &nav_compose, &nav_logs, &nav_settings],
+    )?;
+    let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
+    let restart_docker = MenuItem::with_id(app, "restart-docker", "重启 Docker 引擎", true, None::<&str>)?;
+    let restart_wsl = MenuItem::with_id(app, "restart-wsl", "重启 WSL", true, None::<&str>)?;
+    let maintenance = Submenu::with_items(app, "维护", true, &[&restart_docker, &restart_wsl])?;
+    let quit = MenuItem::with_id(app, "quit", "退出 wsldock", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep1, &quick, &maintenance, &sep2, &check_update, &quit],
+    )?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
         .expect("内置托盘图标解析失败");
 
@@ -35,13 +56,32 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .tooltip("wsldock — WSL2 Docker")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_main_window(app),
-            "quit" => {
-                QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-                app.exit(0);
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            match id {
+                "show" => show_main_window(app),
+                "check-update" => {
+                    show_main_window(app);
+                    let _ = app.emit("tray:check-update", ());
+                }
+                "restart-docker" => {
+                    show_main_window(app);
+                    let _ = app.emit("tray:maintenance", "docker");
+                }
+                "restart-wsl" => {
+                    show_main_window(app);
+                    let _ = app.emit("tray:maintenance", "wsl");
+                }
+                "quit" => {
+                    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                    app.exit(0);
+                }
+                other if other.starts_with("nav-") => {
+                    show_main_window(app);
+                    let _ = app.emit("tray:navigate", other.trim_start_matches("nav-").to_string());
+                }
+                _ => {}
             }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -71,6 +111,7 @@ pub fn run() {
             commands::system::wsl_get_status,
             commands::system::wsl_install,
             commands::system::wsl_shutdown,
+            commands::system::wsl_restart,
             commands::system::wsl_update,
             commands::system::versions_check,
             commands::system::versions_update_docker,

@@ -131,6 +131,36 @@ pub async fn wsl_shutdown(distro: String) -> ApiResponse<serde_json::Value> {
     }
 }
 
+/// 重启 WSL：`wsl --shutdown` 后重新启动目标发行版内的 Docker 引擎并恢复保活会话。
+/// 注意会终止机器上所有 WSL 发行版，前端必须二次确认。
+#[tauri::command]
+pub async fn wsl_restart(state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+    let distro = state.distro();
+    if distro.is_empty() {
+        return crate::models::err(ApiError::new("NO_DISTRO", "尚未选择 WSL 发行版"));
+    }
+    state.keepalive_stop();
+    let d = distro.clone();
+    match run_blocking(move || {
+        let shutdown = crate::backend::command::run_program("wsl.exe", &["--shutdown"]);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let started = docker_backend::start_engine(&d);
+        Ok(serde_json::json!({
+            "shutdown_success": shutdown.success,
+            "engine_started": started.success,
+            "output": started.combined(),
+        }))
+    })
+    .await
+    {
+        Ok(v) => {
+            state.keepalive_start(&distro);
+            ok(v)
+        }
+        Err(e) => crate::models::err(ApiError::new("WSL_RESTART_FAILED", "重启 WSL 失败").with_detail(e)),
+    }
+}
+
 #[tauri::command]
 pub async fn wsl_update() -> ApiResponse<serde_json::Value> {
     match run_blocking(|| Ok(wsl::update_wsl())).await {
@@ -138,7 +168,6 @@ pub async fn wsl_update() -> ApiResponse<serde_json::Value> {
         Err(e) => crate::models::err(ApiError::new("WSL_UPDATE_FAILED", "更新 WSL 失败").with_detail(e)),
     }
 }
-
 /// 检测 Docker / WSL 当前版本与最新版本，返回是否需要更新。
 /// 检查失败不会抛异常，而是通过 check_error 字段如实反馈。
 #[tauri::command]

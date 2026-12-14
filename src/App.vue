@@ -2,13 +2,14 @@
 import { onMounted, onUnmounted, ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
-import { call } from '@/services/tauri'
+import { call, errorText } from '@/services/tauri'
 import TaskDrawer from '@/components/TaskDrawer.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import {
-  updateState, updateDismissed, loadCurrentVersion, scheduleStartupCheck,
+  updateState, updateDismissed, loadCurrentVersion, scheduleStartupCheck, checkUpdate,
 } from '@/services/updater'
 
 const router = useRouter()
@@ -56,7 +57,46 @@ function onDocClickForNotif(e: MouseEvent) {
   if (!(e.target as HTMLElement).closest('.notif-area')) notifOpen.value = false
 }
 onMounted(() => document.addEventListener('click', onDocClickForNotif))
-onUnmounted(() => document.removeEventListener('click', onDocClickForNotif))
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClickForNotif)
+  unTrayNav?.()
+  unTrayCheck?.()
+  unTrayMaint?.()
+})
+
+// 托盘菜单：快速打开页面 / 检查更新 / 维护操作
+let unTrayNav: (() => void) | null = null
+let unTrayCheck: (() => void) | null = null
+let unTrayMaint: (() => void) | null = null
+
+const maint = ref<'' | 'docker' | 'wsl'>('')
+const maintBusy = ref(false)
+
+async function runMaintenance() {
+  if (!maint.value || maintBusy.value) return
+  const kind = maint.value
+  maintBusy.value = true
+  maint.value = ''
+  store.toast(kind === 'wsl' ? '正在重启 WSL…' : '正在重启 Docker 引擎…', 'info')
+  try {
+    if (kind === 'wsl') await call('wsl_restart')
+    else await call('engine_control', { action: 'restart' })
+    store.toast(kind === 'wsl' ? 'WSL 已重启，正在重新连接' : 'Docker 引擎已重启')
+    await store.refreshHealth()
+  } catch (e) {
+    store.toast(errorText(e), 'err')
+  } finally {
+    maintBusy.value = false
+  }
+}
+
+async function trayCheckUpdate() {
+  await checkUpdate()
+  const phase = updateState.phase
+  if (phase === 'available' || phase === 'downloading' || phase === 'ready') updateOpen.value = true
+  else if (phase === 'uptodate') store.toast('已是最新版本')
+  else if (phase === 'error') store.toast(`检查更新失败：${updateState.error || '网络异常'}`, 'err')
+}
 
 function fmtEventTime(ts: number) {
   const d = new Date(ts)
@@ -77,6 +117,18 @@ onMounted(async () => {
     await store.setupEventListeners()
   } catch (e) {
     console.warn('[wsldock] 事件监听不可用，任务日志将不会实时刷新', e)
+  }
+  try {
+    const { listen } = await import('@tauri-apps/api/event')
+    unTrayNav = await listen<string>('tray:navigate', (e) => {
+      if (e.payload) router.push({ name: e.payload })
+    })
+    unTrayCheck = await listen('tray:check-update', () => { void trayCheckUpdate() })
+    unTrayMaint = await listen<string>('tray:maintenance', (e) => {
+      maint.value = e.payload === 'wsl' ? 'wsl' : 'docker'
+    })
+  } catch (e) {
+    console.warn('[wsldock] 托盘事件监听不可用', e)
   }
   await store.init()
   if (store.prefixTemplate) {
@@ -218,6 +270,15 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
     <TaskDrawer />
     <CommandPalette ref="palette" />
     <UpdateDialog v-model:open="updateOpen" />
+    <ConfirmDialog
+      :open="!!maint"
+      :title="maint === 'wsl' ? '重启 WSL' : '重启 Docker 引擎'"
+      :message="maint === 'wsl'
+        ? '将执行 wsl --shutdown，终止机器上所有 WSL 发行版，再重新启动所选发行版与 Docker 引擎。\n\n运行中的容器会中断，其他发行版里的任务也会被终止。'
+        : '将重启发行版内的 Docker 守护进程，运行中的容器会短暂中断，完成后自动尝试重连。'"
+      confirm-text="确认重启" danger
+      @confirm="runMaintenance" @cancel="maint = ''"
+    />
 
     <div class="toast-area">
       <div v-for="t in store.toasts" :key="t.id" :class="['toast', `toast-${t.type}`]" @click="store.dismissToast(t.id)">
