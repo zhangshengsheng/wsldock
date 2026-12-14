@@ -145,6 +145,7 @@ onMounted(load)
         </div>
         <div class="panel-body">
           <div v-if="wslStatus?.version" class="small mono muted" style="white-space:pre-wrap; margin-bottom:8px">{{ wslStatus.version }}</div>
+          <div v-if="wslStatus?.install_path" class="small mono muted" style="margin-bottom:8px">安装路径: {{ wslStatus.install_path }}</div>
           <div class="section-title" style="margin-bottom:4px">已安装发行版</div>
           <div v-for="d in distros" :key="d.name" class="row small" style="padding:8px 0; border-top:1px solid var(--border)">
             <span :class="['dot', d.state === 'Running' ? 'dot-ok' : 'dot-idle']" />
@@ -154,6 +155,7 @@ onMounted(load)
             <span class="muted">{{ d.state }} · WSL{{ d.wsl_version }}</span>
             <button v-if="store.distro !== d.name" class="btn btn-sm" @click="selectDistro(d.name)">设为目标</button>
             <button class="btn btn-sm" @click="reinstallTarget=d.name; confirmReinstall=true">重装</button>
+            <div v-if="d.install_path" class="small mono muted" style="flex-basis:100%; font-size:11px; padding-left:19px">{{ d.install_path }}</div>
           </div>
           <div v-if="!distros.length" class="small muted">暂无发行版</div>
           <div class="row" style="margin-top:12px">

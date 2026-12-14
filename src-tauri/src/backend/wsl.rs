@@ -27,6 +27,8 @@ pub struct Distro {
     pub state: DistroState,
     pub wsl_version: String,
     pub is_default: bool,
+    /// 安装路径（vhdx 所在目录，来自注册表 BasePath；未知时为空）
+    pub install_path: String,
 }
 
 /// 检测 WSL 是否已安装：尝试 `wsl.exe --status`。
@@ -35,10 +37,58 @@ pub fn is_wsl_installed() -> bool {
     out.success || (!out.stdout.is_empty() && !out.stderr.contains("not recognized"))
 }
 
+/// WSL 本体安装路径（wsl.exe 所在目录，如 C:\Program Files\WSL）。
+pub fn wsl_install_path() -> String {
+    let out = run_program("where.exe", &["wsl.exe"]);
+    let first = out.stdout.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return String::new();
+    }
+    std::path::Path::new(first)
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| first.to_string())
+}
+
+/// 从注册表 Lxss 读取各发行版的 BasePath（vhdx 所在目录）。
+fn lxss_base_paths() -> std::collections::HashMap<String, String> {
+    let out = run_program(
+        "reg.exe",
+        &["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss", "/s"],
+    );
+    let mut map = std::collections::HashMap::new();
+    let mut current = String::new();
+    for line in out.stdout.lines() {
+        let t = line.trim();
+        if t.starts_with("HKEY_") {
+            current.clear();
+            continue;
+        }
+        // 值行形如 "BasePath    REG_SZ    \\?\C:\Users\...\Ubuntu"，路径可含空格
+        if let Some(idx) = t.find("REG_SZ") {
+            let name = t[..idx].trim();
+            let value = t[idx + 6..].trim();
+            match name {
+                "DistributionName" => current = value.to_string(),
+                "BasePath" if !current.is_empty() => {
+                    let p = value.trim_start_matches(r"\\?\").trim().to_string();
+                    if !p.is_empty() {
+                        map.insert(current.to_lowercase(), p);
+                    }
+                    current.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+    map
+}
+
 /// 列出所有已安装的 WSL 发行版，解析 `wsl.exe -l -v` 输出。
 pub fn list_distros() -> Vec<Distro> {
     let out = run_program("wsl.exe", &["-l", "-v"]);
     let text = out.stdout.clone();
+    let paths = lxss_base_paths();
 
     let mut distros = Vec::new();
     for raw in text.lines() {
@@ -74,6 +124,7 @@ pub fn list_distros() -> Vec<Distro> {
             state,
             wsl_version: version,
             is_default,
+            install_path: paths.get(&cols[0].to_lowercase()).cloned().unwrap_or_default(),
         });
     }
     distros

@@ -9,6 +9,7 @@ export interface Distro {
   state: 'Running' | 'Stopped' | string
   wsl_version: string
   is_default: boolean
+  install_path?: string
 }
 
 export interface HealthReport {

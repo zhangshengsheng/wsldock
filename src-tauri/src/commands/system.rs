@@ -91,6 +91,7 @@ pub async fn wsl_get_status() -> ApiResponse<serde_json::Value> {
         Ok(serde_json::json!({
             "installed": wsl::is_wsl_installed(),
             "version": wsl::wsl_version_text(),
+            "install_path": wsl::wsl_install_path(),
             "distros": wsl::list_distros(),
         }))
     })
