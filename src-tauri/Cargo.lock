@@ -5157,7 +5157,7 @@ dependencies = [
 
 [[package]]
 name = "wsldock"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "chrono",
  "reqwest",

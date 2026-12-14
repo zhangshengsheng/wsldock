@@ -63,14 +63,32 @@ pub fn decode_wsl_bytes(bytes: &[u8]) -> String {
 
     if has_bom || looks_utf16 {
         let start = if has_bom { 2 } else { 0 };
-        let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
+        decode_utf16_le(&bytes[start..])
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        let utf8 = String::from_utf8_lossy(bytes).into_owned();
+        // 启发式漏网场景：无 BOM 的【纯中文】UTF-16LE 输出（如 wsl -t 的
+        // 「操作已完成」）。中文字符的奇数位字节大多非 0，上面的比例检测
+        // 会失手。此时按 UTF-8 解码会出现替换符（U+FFFD）——改按 UTF-16LE
+        // 再解一次，取替换符更少的结果。
+        if utf8.contains('\u{FFFD}') && bytes.len() % 2 == 0 {
+            let utf16 = decode_utf16_le(bytes);
+            if utf16.matches('\u{FFFD}').count() < utf8.matches('\u{FFFD}').count() {
+                return utf16;
+            }
+        }
+        utf8
     }
+}
+
+/// 按 UTF-16LE 解码（lossy），并去掉结尾补齐的空字符。
+fn decode_utf16_le(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_end_matches('\0')
+        .to_string()
 }
 
 fn outcome_from(output: Output) -> CmdOutcome {
@@ -187,5 +205,47 @@ pub fn probe(program: &str, args: &[&str]) -> bool {
     {
         Ok(s) => s.success(),
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16le(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn decode_utf16_with_bom() {
+        let mut b = vec![0xFF, 0xFE];
+        b.extend_from_slice(&utf16le("操作已完成"));
+        assert_eq!(decode_wsl_bytes(&b), "操作已完成");
+    }
+
+    #[test]
+    fn decode_pure_chinese_utf16_without_bom() {
+        // wsl -t 的无 BOM 中文输出：启发式按奇数位空字节判断不出 UTF-16，
+        // 必须靠「替换符更少」回退解出正确文本
+        let b = utf16le("操作已完成");
+        assert_eq!(decode_wsl_bytes(&b), "操作已完成");
+    }
+
+    #[test]
+    fn decode_plain_utf8_untouched() {
+        assert_eq!(decode_wsl_bytes(b"hello world\n"), "hello world\n");
+    }
+
+    #[test]
+    fn decode_utf8_chinese_untouched() {
+        let b = "操作已完成".as_bytes().to_vec();
+        assert_eq!(decode_wsl_bytes(&b), "操作已完成");
+    }
+
+    #[test]
+    fn decode_utf16_trailing_nulls_stripped() {
+        let mut b = utf16le("ok");
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(decode_wsl_bytes(&b), "ok");
     }
 }

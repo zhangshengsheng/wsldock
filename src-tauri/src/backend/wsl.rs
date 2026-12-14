@@ -377,28 +377,62 @@ where
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     // 探测 vhdx 文件句柄是否已释放：尝试以写模式打开（WSL 持锁时打开会报
-    // ERROR_SHARING_VIOLATION）。最多等 15 秒。
+    // ERROR_SHARING_VIOLATION）。wslservice 释放句柄最长可能要几十秒，
+    // 而外部程序（VS Code Remote、常驻终端等）还可能在 terminate 之后把
+    // 发行版重新拉起——所以循环里要持续监控运行状态：被拉起就再次停止，
+    // 等待超过 10 秒仍占用则升级 wsl --shutdown 强制停机。最多等 60 秒。
     if let Some(p) = &vhdx_path {
-        for i in 1..=15 {
+        // 给 wslservice 一个短暂宽限期再开始探测
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let mut shutdown_used = false;
+        let mut restarted = 0u32;
+        for i in 1..=60u32 {
+            // 发行版可能被外部客户端重新拉起（vhdx 会再次被锁）
+            if is_distro_running(distro) {
+                restarted += 1;
+                if restarted >= 2 && !shutdown_used {
+                    log("[预检] 发行版被其他程序反复拉起，执行 wsl --shutdown 强制停机（会同时停止其他发行版）...");
+                    let sd = run_program("wsl.exe", &["--shutdown"]);
+                    log(&sd.combined());
+                    shutdown_used = true;
+                } else {
+                    log(&format!(
+                        "[预检] 发行版被其他程序重新拉起（第 {} 次，可能是 VS Code Remote / 常驻终端），再次停止...",
+                        restarted
+                    ));
+                    let stop = shutdown_distro(distro);
+                    log(&stop.combined());
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                continue;
+            }
             match std::fs::OpenOptions::new().read(true).write(true).open(p) {
                 Ok(_) => {
                     log("[预检] vhdx 文件句柄已释放 ✓");
                     break;
                 }
-                Err(e) if i == 15 => {
+                Err(e) if i == 60 => {
                     return CmdOutcome {
                         success: false,
                         code: Some(2),
                         stdout: String::new(),
                         stderr: format!(
-                            "虚拟硬盘文件仍被占用（{}）。\n请确认：①本应用其他页面没有正在执行的发行版操作；\
-                             ②没有其他终端在运行 wsl 命令。可手动执行 wsl --shutdown 后等 10 秒再试。",
+                            "虚拟硬盘文件仍被占用（已等待 60s，{}）。\n请确认：①本应用其他页面没有正在执行的发行版操作；\
+                             ②VS Code Remote-WSL、常驻终端等没有连着该发行版（它们会自动把发行版重新拉起）。\
+                             可手动执行 wsl --shutdown 后等 10 秒再试。",
                             e
                         ),
                     };
                 }
                 Err(_) => {
-                    log(&format!("[预检] vhdx 仍被占用，等待释放...（{}s）", i));
+                    if i == 10 && !shutdown_used {
+                        log("[预检] 等待 10s 仍被占用，执行 wsl --shutdown 强制停机...");
+                        let sd = run_program("wsl.exe", &["--shutdown"]);
+                        log(&sd.combined());
+                        shutdown_used = true;
+                    } else {
+                        log(&format!("[预检] vhdx 仍被占用，等待释放...（{}s）", i));
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
