@@ -158,18 +158,50 @@ const ptSourceUrl = ref((() => {
   try { return localStorage.getItem('wsldock_template_source') || '' } catch { return '' }
 })())
 
-const ptCategories = computed(() => {
-  const set = new Set<string>()
-  ptItems.value.forEach(t => t.categories.forEach(c => set.add(c)))
-  return [...set].sort((a, b) => a.localeCompare(b)).slice(0, 20)
+/** Portainer 原始分类（英文，几十个且粒度太碎）→ 中文大类聚合。
+ * 短关键词（≤3 字符）按整词匹配（避免 "ai" 误中 "email"），长关键词按包含匹配。 */
+const PT_GROUPS: { key: string; label: string; match: string[] }[] = [
+  { key: 'ai', label: 'AI 与自动化', match: ['ai', 'llm', 'machine learning', 'automation', 'chatbot', 'voice', 'speech'] },
+  { key: 'media', label: '影音媒体', match: ['media', 'video', 'music', 'audio', 'photo', 'streaming', 'audiobook', 'podcast', 'ebook', 'books', 'torrent', 'usenet', 'download', 'arr', 'iptv', 'radio', 'anime', 'subtitle'] },
+  { key: 'dev', label: '开发与运维', match: ['developer', 'development', 'code', 'git', 'ci', 'database', 'sql', 'nosql', 'api', 'backend', 'monitoring', 'metrics', 'logging', 'devops', 'deploy', 'terminal', 'ide'] },
+  { key: 'net', label: '网络与安全', match: ['network', 'proxy', 'vpn', 'dns', 'firewall', 'security', 'adblock', 'adblocking', 'authentication', 'password', '2fa', 'encryption', 'privacy', 'access proxy', 'gateway'] },
+  { key: 'files', label: '存储与文件', match: ['file', 'storage', 'sync', 'backup', 'cloud', 'sharing', 'document'] },
+  { key: 'work', label: '办公与效率', match: ['productivity', 'project', 'wiki', 'notes', 'note-taking', 'documentation', 'crm', 'erp', 'email', 'calendar', 'task', 'todo', 'pm', 'finance', 'budget', 'business', 'cms', 'blog', 'website', 'e-commerce', 'inventory', 'shop'] },
+  { key: 'home', label: '家庭与生活', match: ['home', 'iot', 'smart', '3d print', 'camera', 'cam', 'health', 'cook', 'recipe', 'garden', 'tracking'] },
+  { key: 'game', label: '游戏娱乐', match: ['game', 'gaming', 'minecraft', 'emulator'] },
+]
+
+function catMatches(cat: string, kw: string): boolean {
+  const c = cat.toLowerCase()
+  if (kw.length <= 3) return c.split(/[^a-z0-9]+/).includes(kw)
+  return c.includes(kw)
+}
+
+function ptGroupOf(t: PortainerTemplate): string {
+  for (const g of PT_GROUPS) {
+    if (t.categories.some(c => g.match.some(kw => catMatches(c, kw)))) return g.key
+  }
+  return 'other'
+}
+
+/** 中文大类 chips（含计数），「其他」有内容才显示且排最后 */
+const ptGroups = computed(() => {
+  const counts = new Map<string, number>()
+  ptItems.value.forEach((t) => { const g = ptGroupOf(t); counts.set(g, (counts.get(g) || 0) + 1) })
+  const list = PT_GROUPS
+    .filter(g => (counts.get(g.key) || 0) > 0)
+    .map(g => ({ ...g, count: counts.get(g.key)! }))
+  if ((counts.get('other') || 0) > 0) list.push({ key: 'other', label: '其他', match: [], count: counts.get('other')! })
+  return list
 })
 
 const visiblePtItems = computed(() => {
   const q = ptQuery.value.trim().toLowerCase()
   return ptItems.value.filter((t) => {
     if (ptType.value === 'container' && t.type !== 1) return false
-    if (ptType.value === 'stack' && t.type !== 2) return false
-    if (ptCategory.value !== 'all' && !t.categories.includes(ptCategory.value)) return false
+    // 注意：v3 格式 type 3 才是 Stack（2 是 Swarm，已跳过）
+    if (ptType.value === 'stack' && t.type === 1) return false
+    if (ptCategory.value !== 'all' && ptGroupOf(t) !== ptCategory.value) return false
     if (!q) return true
     return [t.title, t.description, t.image, ...t.categories].some(s => s.toLowerCase().includes(q))
   })
@@ -576,21 +608,25 @@ function onDone() {
           <button class="btn btn-sm" :disabled="ptLoading" @click="savePtSource">保存并刷新</button>
         </div>
 
-        <div v-if="ptCategories.length" class="pt-cats">
-          <button class="cat-chip" :class="{ active: ptCategory === 'all' }" @click="ptCategory = 'all'">全部分类</button>
+        <div v-if="ptGroups.length" class="pt-cats">
+          <button class="cat-chip" :class="{ active: ptCategory === 'all' }" @click="ptCategory = 'all'">
+            全部分类 <span class="chip-count">{{ ptItems.length }}</span>
+          </button>
           <button
-            v-for="c in ptCategories"
-            :key="c"
+            v-for="g in ptGroups"
+            :key="g.key"
             class="cat-chip"
-            :class="{ active: ptCategory === c }"
-            @click="ptCategory = c"
-          >{{ c }}</button>
+            :class="{ active: ptCategory === g.key }"
+            :title="g.match.length ? '' : '不属于以上分类的模板'"
+            @click="ptCategory = g.key"
+          >{{ g.label }} <span class="chip-count">{{ g.count }}</span></button>
         </div>
 
         <div class="result-head">
           <div class="result-title">Portainer 模板</div>
           <span class="small muted">
-            共 {{ ptItems.length }} 个 · 当前显示 {{ visiblePtItems.length }} 个 · 来源 Lissy93/portainer-templates
+            共 {{ ptItems.length }} 个 · 当前显示 {{ visiblePtItems.length }} 个 ·
+            来源 {{ ptSourceUrl.trim() ? '自定义模板源' : 'Lissy93/portainer-templates' }}
           </span>
         </div>
 
@@ -604,11 +640,11 @@ function onDone() {
 
         <div v-if="visiblePtItems.length" class="tpl-grid">
           <div v-for="t in visiblePtItems" :key="t.id" class="tpl-card pt-card">
-            <div class="tpl-icon"><AppIcon :name="t.type === 2 ? 'compose' : 'package'" :size="18" /></div>
+            <div class="tpl-icon"><AppIcon :name="t.type === 1 ? 'package' : 'compose'" :size="18" /></div>
             <div class="tpl-body">
               <div class="row" style="gap:6px">
                 <span class="tpl-name">{{ t.title }}</span>
-                <span class="mini-tag">{{ t.type === 2 ? 'Stack' : '容器' }}</span>
+                <span class="mini-tag">{{ t.type === 1 ? '容器' : 'Stack' }}</span>
                 <div class="spacer" />
                 <button
                   class="btn btn-sm btn-primary"
@@ -618,16 +654,25 @@ function onDone() {
                   {{ deployingKey === `pt:${t.id}` ? '拉取中' : '安装' }}
                 </button>
               </div>
-              <div class="small muted tpl-desc">{{ t.description || '暂无描述' }}</div>
-              <div v-if="t.categories.length" class="tag-row">
-                <span v-for="c in t.categories.slice(0, 3)" :key="c" class="mini-tag cat-tag">{{ c }}</span>
+              <div class="small muted tpl-desc clamp" :title="t.description">{{ t.description || '暂无描述' }}</div>
+              <div v-if="ptGroupOf(t) !== 'other' || t.categories.length" class="tag-row">
+                <span
+                  class="mini-tag cat-tag"
+                  :title="t.categories.join(' / ')"
+                >{{ ptGroups.find(g => g.key === ptGroupOf(t))?.label || '其他' }}</span>
+                <span
+                  v-for="c in t.categories.slice(0, 2)"
+                  :key="c"
+                  class="mini-tag"
+                  :title="t.categories.join(' / ')"
+                >{{ c }}</span>
               </div>
               <code class="tpl-image mono" :title="t.type !== 1 ? t.stackPath : ''">
                 {{ t.type !== 1 ? (t.stackPath || '内联 Compose') : (t.image || '未指定镜像') }}
               </code>
               <div v-if="t.note" class="app-note">
                 <AppIcon name="shield" :size="11" />
-                <span>{{ t.note }}</span>
+                <span class="clamp" :title="t.note">{{ t.note }}</span>
               </div>
             </div>
           </div>
@@ -910,11 +955,24 @@ function onDone() {
   color: var(--muted); font-size: 11px;
   transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
+.cat-chip .chip-count {
+  margin-left: 3px; font-size: 10px; opacity: .75;
+}
 .cat-chip:hover { color: var(--text); border-color: var(--border-accent); }
 .cat-chip.active {
   background: var(--accent-soft); color: var(--accent-2);
   border-color: var(--border-accent);
 }
+/* 长描述 / note 截断：悬停 title 可看全文 */
+.clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.pt-card .tpl-desc.clamp { -webkit-line-clamp: 3; }
+.pt-card .app-note .clamp { -webkit-line-clamp: 2; }
 .pt-card { cursor: default; }
 .pt-card:hover { transform: none; }
 .pt-card .btn-sm { flex: none; }

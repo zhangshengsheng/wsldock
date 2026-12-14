@@ -809,7 +809,53 @@ impl DockerClient {
     }
 
     /// 拉取镜像，返回逐行进度文本。
+    ///
+    /// 大镜像（1~2GB+ 的层）在国内网络/代理/镜像加速器下经常传到一半被截断
+    /// （典型错误：`short read: expected ... bytes but got ...: unexpected EOF`）。
+    /// 已下载的层由引擎按 digest 缓存，重试可以续传——所以对这类瞬断错误
+    /// 自动重试最多 2 次，仍失败才报错并给出配置镜像代理的提示。
     pub fn pull_image(&self, image: &str) -> Result<Vec<String>, String> {
+        const MAX_ATTEMPTS: u32 = 3;
+        let mut lines: Vec<String> = Vec::new();
+        let mut last_err = String::new();
+        for attempt in 1..=MAX_ATTEMPTS {
+            if attempt > 1 {
+                lines.push(format!("⟳ 传输中断，自动重试（第 {} 次，已下载的层会复用）...", attempt - 1));
+            }
+            match self.pull_image_once(image) {
+                Ok((mut out, daemon_err)) => {
+                    lines.append(&mut out);
+                    if let Some(e) = daemon_err {
+                        last_err = e;
+                        break;
+                    }
+                    return Ok(lines);
+                }
+                Err(e) => {
+                    last_err = e;
+                    lines.push(format!("✗ {}", last_err));
+                    if attempt < MAX_ATTEMPTS && is_transient_pull_error(&last_err) {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        if is_transient_pull_error(&last_err) {
+            return Err(format!(
+                "{}\n层下载在中途被截断（多为网络 / 代理 / 镜像加速器不稳定）。已自动重试 {} 次仍失败。\
+                 已下载的层已缓存，直接重试即可续传；也可在「设置 → 镜像代理」配置加速前缀或 registry-mirrors 后再试。",
+                last_err,
+                MAX_ATTEMPTS - 1
+            ));
+        }
+        Err(last_err)
+    }
+
+    /// 单次拉取尝试。返回（进度行，daemon 错误信息）；
+    /// HTTP 请求本身失败时返回 Err。
+    fn pull_image_once(&self, image: &str) -> Result<(Vec<String>, Option<String>), String> {
         // 拉取镜像可能持续数分钟，必须用长超时，不能沿用 5 秒的默认值。
         let client = self.http_with_timeout(Duration::from_secs(900))?;
         // 应用代理前缀（如果配置了）
@@ -833,13 +879,18 @@ impl DockerClient {
         }
         let body = resp.text().map_err(|e| e.to_string())?;
         let mut lines = Vec::new();
+        let mut daemon_error: Option<String> = None;
         for line in body.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             if let Ok(p) = serde_json::from_str::<PullProgress>(line) {
                 if !p.error.is_empty() {
+                    // daemon 的错误事件行：记录并保留首个错误用于失败判定
                     lines.push(format!("错误: {}", p.error));
+                    if daemon_error.is_none() {
+                        daemon_error = Some(p.error);
+                    }
                 } else {
                     lines.push(p.status);
                 }
@@ -847,7 +898,7 @@ impl DockerClient {
                 lines.push(line.to_string());
             }
         }
-        Ok(lines)
+        Ok((lines, daemon_error))
     }
 
     pub fn remove_image(&self, id: &str, force: bool) -> Result<(), String> {
@@ -1196,10 +1247,20 @@ impl DockerClient {
     /// entrypoint/user/端口/挂载/重启策略/GPU）创建同名新容器，恢复原运行状态。
     /// 返回 (新 ID, 容器名)。
     pub fn recreate_container(&self, id: &str) -> Result<(String, String), String> {
+        self.recreate_container_with(id, None)
+    }
+
+    /// 同上，但允许换镜像：升级到新版本 tag 时传入 `repo:new_tag`，
+    /// 容器配置不变、镜像替换为新 tag。
+    pub fn recreate_container_with(&self, id: &str, image_override: Option<&str>) -> Result<(String, String), String> {
         let d = self.inspect_container(id)?;
         let was_running = d.state == "running";
+        let image = image_override
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| d.image.clone());
         let spec = RunSpec {
-            image: d.image.clone(),
+            image,
             name: d.name.clone(),
             cmd: d.command.clone(),
             entrypoint: d.entrypoint.clone(),
@@ -1226,10 +1287,12 @@ impl DockerClient {
         self.create_container(&spec, was_running)
     }
 
-    /// 检测镜像是否有新版本（参考 Arcane 的更新检测）：对比 registry 上该 tag 的
-    /// 最新 manifest digest 与本地 RepoDigests。支持 Docker Hub 与 ghcr.io，
-    /// 其余 registry 返回不支持。注意：检测在 Windows 宿主侧发起网络请求，
-    /// 默认走系统代理环境变量；被墙时可配置系统代理后重试。
+    /// 检测镜像是否有新版本（参考 Arcane 的更新检测）：
+    /// ① 同 tag digest 对比——registry 上该 tag 的 manifest digest 是否与本地 RepoDigests 一致（latest 标签走这里）；
+    /// ② 版本号比较——tag 是语义化版本（如 7.2.4）时，列出 registry 上全部 tag，
+    ///    找出比本地更新的最高稳定版本（如 7.4.1），一并提示「新版本可用」。
+    /// 支持 Docker Hub 与任意标准 Registry v2（ghcr.io / quay.io / 自建 registry 等，
+    /// 匿名 token 自动获取）。检测在 Windows 宿主侧发起网络请求，默认走系统代理环境变量。
     pub fn check_image_update(&self, image: &str) -> Result<serde_json::Value, String> {
         let image = image.trim().trim_start_matches('!').trim();
         if image.is_empty() {
@@ -1238,7 +1301,7 @@ impl DockerClient {
         // 去掉 @digest 部分，拆 tag
         let base = image.split('@').next().unwrap_or(image);
         let (repo, tag) = split_image_ref(base);
-        let tag = if tag.is_empty() { "latest".to_string() } else { tag };
+        let tag = if tag.is_empty() || tag == "latest" { "latest".to_string() } else { tag };
 
         // 拆 registry：首段含 '.' 或 ':' 视为显式 registry 地址
         let (host, path) = match repo.split_once('/') {
@@ -1246,50 +1309,20 @@ impl DockerClient {
             _ => (String::new(), repo.clone()),
         };
 
-        let remote_digest = if host.is_empty() {
-            // Docker Hub（hub.docker.com API v2，匿名免鉴权）
-            let hub_repo = if path.contains('/') { path.clone() } else { format!("library/{}", path) };
-            let url = format!("https://hub.docker.com/v2/repositories/{}/tags/{}", hub_repo, urlencode(&tag));
-            let cli = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let resp = cli.get(&url).send().map_err(|e| format!("连接 Docker Hub 失败（可能被墙）：{}", e))?;
-            if !resp.status().is_success() {
-                return Err(format!("Docker Hub 返回 {}（检查仓库/标签是否存在）", resp.status()));
-            }
-            let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-            v.get("digest")
-                .and_then(|x| x.as_str())
-                .map(String::from)
-                .ok_or_else(|| "Docker Hub 未返回 digest".to_string())?
-        } else if host == "ghcr.io" {
-            // ghcr.io：Registry API v2 + 匿名 token
-            let cli = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let tok_url = format!("https://ghcr.io/token?scope=repository:{}:pull", path);
-            let tok: serde_json::Value = cli.get(&tok_url).send().map_err(|e| e.to_string())?
-                .json().map_err(|e| e.to_string())?;
-            let token = tok.get("token").and_then(|x| x.as_str()).ok_or("ghcr.io 未返回 token")?;
-            let resp = cli
-                .get(format!("https://ghcr.io/v2/{}/manifests/{}", path, urlencode(&tag)))
-                .header("Authorization", format!("Bearer {}", token))
-                .header("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
-                .send()
-                .map_err(|e| format!("连接 ghcr.io 失败：{}", e))?;
-            if !resp.status().is_success() {
-                return Err(format!("ghcr.io 返回 {}", resp.status()));
-            }
-            resp.headers()
-                .get("Docker-Content-Digest")
-                .and_then(|x| x.to_str().ok())
-                .map(String::from)
-                .ok_or_else(|| "ghcr.io 未返回 digest".to_string())?
+        let cli = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        // (本地 tag 的远程 digest, 远程最后更新时间, registry 上全部 tag 名)
+        let (remote_digest, remote_updated, all_tags) = if host.is_empty() {
+            hub_tags_query(&cli, &path, &tag)?
         } else {
-            return Err(format!("暂不支持检测 registry「{}」的更新（支持 Docker Hub 与 ghcr.io）", host));
+            registry_v2_tags_query(&cli, &host, &path, &tag)?
         };
+        if remote_digest.is_empty() {
+            return Err(format!("registry 上不存在 tag「{}」（检查镜像名/标签拼写）", tag));
+        }
 
         // 本地 RepoDigests：/images/{repo:tag}/json（与 inspect_image 一致做 URL 编码）
         let client = self.http()?;
@@ -1309,17 +1342,44 @@ impl DockerClient {
         if local_digests.is_empty() {
             return Err("本地镜像没有 registry digest（本地构建/导入的镜像无法检测更新）".to_string());
         }
-        let remote_short = remote_digest.trim_start_matches("sha256:").chars().take(12).collect::<String>();
-        let has_update = !local_digests
+
+        // ① 同 tag digest 对比（latest 镜像的更新判定全靠它）
+        let same_tag_outdated = !local_digests
             .iter()
             .any(|d| d.split('@').nth(1).map(|dg| dg == remote_digest).unwrap_or(false));
+
+        // ② 版本号比较：本地 tag 是纯语义化版本时，在全部 tag 里找更高的最高版本
+        let local_ver = parse_version_tag(&tag);
+        let mut newer_tag: Option<String> = None;
+        if let Some(lv) = local_ver {
+            for n in &all_tags {
+                if let Some(v) = parse_version_tag(n) {
+                    if version_gt(v, lv) && newer_tag.as_ref().map(|t| parse_version_tag(t).map(|tv| version_gt(v, tv)).unwrap_or(false)).unwrap_or(true) {
+                        newer_tag = Some(n.clone());
+                    }
+                }
+            }
+        }
+
+        let has_update = same_tag_outdated || newer_tag.is_some();
+        let update_kind = if newer_tag.is_some() {
+            "newer_version"
+        } else if same_tag_outdated {
+            "same_tag"
+        } else {
+            "none"
+        };
+        let remote_short = remote_digest.trim_start_matches("sha256:").chars().take(12).collect::<String>();
         Ok(serde_json::json!({
             "image": image,
             "tag": tag,
             "remote_digest": remote_digest,
             "remote_digest_short": remote_short,
+            "remote_last_updated": remote_updated,
             "local_digests": local_digests,
             "has_update": has_update,
+            "update_kind": update_kind,
+            "newer_tag": newer_tag,
         }))
     }
 
@@ -1804,6 +1864,194 @@ fn split_image_ref(image: &str) -> (String, String) {
     (image.to_string(), "latest".to_string())
 }
 
+/// Registry v2 manifest 请求可接受的媒体类型（index/list/manifest 全带上）
+const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+
+/// Docker Hub tags 查询（hub.docker.com v2 API，匿名免鉴权）。
+/// 一次列表请求同时拿到：本地 tag 的 digest、last_updated、全部 tag 名
+/// （版本号比较用）。列表页不包含本地 tag 时（tag 太多被分页挤掉）回退单 tag 端点。
+fn hub_tags_query(
+    cli: &reqwest::blocking::Client,
+    repo: &str,
+    tag: &str,
+) -> Result<(String, String, Vec<String>), String> {
+    let hub_repo = if repo.contains('/') { repo.to_string() } else { format!("library/{}", repo) };
+    let url = format!("https://hub.docker.com/v2/repositories/{}/tags?page_size=100", hub_repo);
+    let resp = cli
+        .get(&url)
+        .send()
+        .map_err(|e| format!("连接 Docker Hub 失败（可能被墙，可配置系统代理后重试）：{}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Docker Hub 返回 {}（检查仓库是否存在）", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
+    let mut digest = String::new();
+    let mut updated = String::new();
+    let mut names: Vec<String> = Vec::new();
+    for r in v.get("results").and_then(|x| x.as_array()).into_iter().flatten() {
+        let name = r.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if name == tag {
+            digest = r.get("digest").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            updated = r.get("last_updated").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        }
+        names.push(name);
+    }
+    if digest.is_empty() {
+        // 回退：单 tag 端点（分页可能没覆盖到）
+        let url2 = format!("https://hub.docker.com/v2/repositories/{}/tags/{}", hub_repo, urlencode(tag));
+        if let Ok(r2) = cli.get(&url2).send() {
+            if r2.status().is_success() {
+                if let Ok(v2) = r2.json::<serde_json::Value>() {
+                    digest = v2.get("digest").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    updated = v2.get("last_updated").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                }
+            }
+        }
+    }
+    Ok((digest, updated, names))
+}
+
+/// 任意标准 Registry v2 查询（ghcr.io / quay.io / 自建 registry 等）。
+/// 先探测 /v2/：401 时按 WWW-Authenticate 拿匿名 token；本地 registry（http）免 token。
+/// 返回（本地 tag 的 manifest digest, "", 全部 tag 名）。
+fn registry_v2_tags_query(
+    cli: &reqwest::blocking::Client,
+    host: &str,
+    repo: &str,
+    tag: &str,
+) -> Result<(String, String, Vec<String>), String> {
+    // 本地/回环 registry 走 http（没有 TLS，通常也免鉴权）
+    let scheme = if host.starts_with("localhost") || host.starts_with("127.") || host.starts_with("192.168.") || host.starts_with("[::1]") {
+        "http"
+    } else {
+        "https"
+    };
+    // 匿名 token（WWW-Authenticate: Bearer realm="..."[,service="..."]）
+    let mut auth: Option<String> = None;
+    if let Ok(probe) = cli.get(format!("{}://{}/v2/", scheme, host)).send() {
+        if probe.status() == reqwest::StatusCode::UNAUTHORIZED {
+            if let Some(www) = probe.headers().get("WWW-Authenticate").and_then(|x| x.to_str().ok()) {
+                if let Some((realm, service)) = parse_www_authenticate(www) {
+                    let mut tok_url = format!("{}?scope=repository:{}:pull", realm, urlencode(repo));
+                    if let Some(s) = service {
+                        tok_url.push_str(&format!("&service={}", urlencode(&s)));
+                    }
+                    if let Ok(tok) = cli.get(&tok_url).send() {
+                        if let Ok(v) = tok.json::<serde_json::Value>() {
+                            if let Some(t) = v.get("token").and_then(|x| x.as_str()) {
+                                auth = Some(format!("Bearer {}", t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let digest = {
+        let mut req = cli
+            .get(format!("{}://{}/v2/{}/manifests/{}", scheme, host, repo, urlencode(tag)))
+            .header("Accept", MANIFEST_ACCEPT);
+        if let Some(a) = &auth {
+            req = req.header("Authorization", a.clone());
+        }
+        let resp = req.send().map_err(|e| format!("连接 {} 失败：{}", host, e))?;
+        if !resp.status().is_success() {
+            return Err(format!("registry「{}」返回 {}（检查仓库/标签是否存在）", host, resp.status()));
+        }
+        resp.headers()
+            .get("Docker-Content-Digest")
+            .and_then(|x| x.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let mut names: Vec<String> = Vec::new();
+    let mut tags_req = cli.get(format!("{}://{}/v2/{}/tags/list?n=100", scheme, host, repo));
+    if let Some(a) = &auth {
+        tags_req = tags_req.header("Authorization", a.clone());
+    }
+    if let Ok(resp) = tags_req.send() {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<serde_json::Value>() {
+                names = v
+                    .get("tags")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+            }
+        }
+    }
+    Ok((digest, String::new(), names))
+}
+
+/// 解析 WWW-Authenticate 头中的 Bearer realm 与 service。
+fn parse_www_authenticate(v: &str) -> Option<(String, Option<String>)> {
+    let v = v.trim();
+    if !v.starts_with("Bearer") {
+        return None;
+    }
+    let mut realm = None;
+    let mut service = None;
+    for kv in v["Bearer".len()..].split(',') {
+        let kv = kv.trim();
+        if let Some(r) = kv.strip_prefix("realm=\"") {
+            realm = Some(r.trim_end_matches('"').to_string());
+        } else if let Some(s) = kv.strip_prefix("service=\"") {
+            service = Some(s.trim_end_matches('"').to_string());
+        }
+    }
+    realm.map(|r| (r, service))
+}
+
+/// 解析纯语义化版本 tag（v1.2.3 / 1.2 / 1）为 (major, minor, patch)。
+/// 带 -alpine / -slim 等后缀或非数字段的不算版本 tag。
+fn parse_version_tag(t: &str) -> Option<(u64, u64, u64)> {
+    let t = t.trim_start_matches('v');
+    let segs: Vec<&str> = t.split('.').collect();
+    if segs.is_empty() || segs.len() > 3 {
+        return None;
+    }
+    let mut nums = [0u64; 3];
+    for (i, s) in segs.iter().enumerate() {
+        if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        nums[i] = s.parse::<u64>().ok()?;
+    }
+    Some((nums[0], nums[1], nums[2]))
+}
+
+/// 三段版本号比较：a > b？（元组自带字典序比较）
+fn version_gt(a: (u64, u64, u64), b: (u64, u64, u64)) -> bool {
+    a > b
+}
+
+/// 判断拉取错误是否属于「传输中断」类瞬断错误（值得自动重试）。
+/// 典型：层下载到一半被截断 `short read: expected X bytes but got Y: unexpected EOF`。
+/// 已下载的层引擎按 digest 缓存，重试等于断点续传。
+fn is_transient_pull_error(e: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "unexpected EOF",
+        "short read",
+        "EOF",
+        "connection reset",
+        "connection aborted",
+        "broken pipe",
+        "incomplete",
+        "temporarily unavailable",
+        "TLS handshake timeout",
+        "timeout",
+        "operation timed out",
+        "context deadline exceeded",
+    ];
+    let lower = e.to_lowercase();
+    MARKERS.iter().any(|m| lower.contains(&m.to_lowercase()))
+}
+
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -2103,4 +2351,92 @@ fn tar_first_regular_file(data: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
     Err("归档中未找到文件内容（目标可能是目录）".to_string())
+}
+
+#[cfg(test)]
+mod update_check_tests {
+    use super::*;
+
+    #[test]
+    fn version_tag_parsing() {
+        assert_eq!(parse_version_tag("7.2.4"), Some((7, 2, 4)));
+        assert_eq!(parse_version_tag("v2.1"), Some((2, 1, 0)));
+        assert_eq!(parse_version_tag("18"), Some((18, 0, 0)));
+        assert_eq!(parse_version_tag("1.25-alpine"), None);
+        assert_eq!(parse_version_tag("latest"), None);
+        assert_eq!(parse_version_tag("nginx"), None);
+        assert_eq!(parse_version_tag("7.2.4.1"), None);
+    }
+
+    #[test]
+    fn version_comparison() {
+        assert!(version_gt((7, 4, 0), (7, 2, 4)));
+        assert!(version_gt((8, 0, 0), (7, 99, 99)));
+        assert!(version_gt((7, 2, 5), (7, 2, 4)));
+        assert!(!version_gt((7, 2, 4), (7, 2, 4)));
+        assert!(!version_gt((7, 1, 9), (7, 2, 0)));
+    }
+
+    #[test]
+    fn www_authenticate_parsing() {
+        let (realm, svc) = parse_www_authenticate(
+            r#"Bearer realm="https://auth.docker.io/token",service="registry.docker.io""#,
+        ).unwrap();
+        assert_eq!(realm, "https://auth.docker.io/token");
+        assert_eq!(svc.as_deref(), Some("registry.docker.io"));
+
+        let (realm, svc) = parse_www_authenticate(r#"Bearer realm="https://ghcr.io/token""#).unwrap();
+        assert_eq!(realm, "https://ghcr.io/token");
+        assert_eq!(svc, None);
+        assert!(parse_www_authenticate("Basic realm=\"x\"").is_none());
+    }
+
+    #[test]
+    fn split_ref_defaults_latest() {
+        assert_eq!(split_image_ref("nginx"), ("nginx".to_string(), "latest".to_string()));
+        assert_eq!(split_image_ref("redis:7.2"), ("redis".to_string(), "7.2".to_string()));
+        assert_eq!(split_image_ref("localhost:5000/img"), ("localhost:5000/img".to_string(), "latest".to_string()));
+    }
+
+    #[test]
+    fn picks_highest_newer_version() {
+        // 模拟 check_image_update 中「在全部 tag 里找比本地更高的最高版本」的逻辑
+        let tags = ["7.2.0", "7.2.4", "7.4.1", "8.0.0", "7.2.4-alpine", "latest"];
+        let lv = parse_version_tag("7.2.4").unwrap();
+        let mut newer: Option<String> = None;
+        for n in tags {
+            if let Some(v) = parse_version_tag(n) {
+                if version_gt(v, lv)
+                    && newer.as_ref().map(|t| parse_version_tag(t).map(|tv| version_gt(v, tv)).unwrap_or(false)).unwrap_or(true)
+                {
+                    newer = Some(n.to_string());
+                }
+            }
+        }
+        assert_eq!(newer.as_deref(), Some("8.0.0"));
+    }
+}
+
+#[cfg(test)]
+mod pull_retry_tests {
+    use super::*;
+
+    #[test]
+    fn transient_errors_detected() {
+        // 用户实测的中断错误原文
+        assert!(is_transient_pull_error(
+            "short read: expected 2058008382 bytes but got 1562378240: unexpected EOF"
+        ));
+        assert!(is_transient_pull_error("read tcp 1.2.3.4:5->6.7.8.9:443: connection reset by peer"));
+        assert!(is_transient_pull_error("unexpected EOF"));
+        assert!(is_transient_pull_error("Timeout waiting for hello"));
+    }
+
+    #[test]
+    fn permanent_errors_not_retried() {
+        assert!(!is_transient_pull_error("pull access denied for foo, repository does not exist"));
+        assert!(!is_transient_pull_error("manifest for nginx:9.9 not found"));
+        assert!(!is_transient_pull_error("invalid reference format"));
+        assert!(!is_transient_pull_error("denied: requested access to the resource is denied"));
+    }
 }

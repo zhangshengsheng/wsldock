@@ -171,10 +171,11 @@ pub async fn docker_export_logs(id: String, tail: u32, path: String, state: Stat
 }
 
 /// 重建容器：停止并移除旧容器，按原配置创建同名新容器（镜像更新/修复容器用）。
+/// `image` 可选：升级镜像时传入新的 repo:tag，容器配置不变、镜像替换。
 #[tauri::command]
-pub async fn docker_recreate_container(id: String, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
+pub async fn docker_recreate_container(id: String, image: Option<String>, state: State<'_, AppState>) -> ApiResponse<serde_json::Value> {
     let client = state.client();
-    match run_blocking(move || client.recreate_container(&id)).await {
+    match run_blocking(move || client.recreate_container_with(&id, image.as_deref())).await {
         Ok((id, name)) => ok(serde_json::json!({ "id": id, "name": name })),
         Err(e) => err(ApiError::new("RECREATE_FAILED", "重建容器失败").with_detail(e).retryable(false)),
     }

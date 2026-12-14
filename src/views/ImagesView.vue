@@ -241,19 +241,41 @@ async function doRemove() {
   finally { removeTarget.value = null }
 }
 
-// ==================== 镜像更新检测（借鉴 Arcane：digest 对比 + 一键更新重建容器） ====================
+// ==================== 镜像更新检测（借鉴 Arcane：digest 对比 + 版本号比较 + 一键更新重建容器） ====================
 import type { Container } from '@/types'
-interface UpdateState { status: 'checking' | 'done' | 'error'; hasUpdate?: boolean; msg?: string }
+interface UpdateState {
+  status: 'checking' | 'done' | 'error'
+  hasUpdate?: boolean
+  /** none=最新 / same_tag=同标签 digest 已更新 / newer_version=有更高版本 tag */
+  kind?: 'none' | 'same_tag' | 'newer_version'
+  newerTag?: string
+  remoteDigest?: string
+  remoteUpdated?: string
+  msg?: string
+}
 const updateState = ref<Record<string, UpdateState>>({})
 const updating = ref<Record<string, boolean>>({})
 const checkingAll = ref(false)
+const checkProgress = ref({ done: 0, total: 0 })
 
 async function checkUpdate(i: ImageInfo) {
   updateState.value[i.id] = { status: 'checking' }
   try {
-    const r = await call<{ has_update: boolean }>('docker_check_update', { image: i.name })
-    updateState.value[i.id] = { status: 'done', hasUpdate: r.has_update, msg: r.has_update ? '有新版本' : '已是最新' }
-    if (r.has_update) store.toast(`${i.name} 有新版本可用`)
+    const r = await call<{
+      has_update: boolean
+      update_kind: 'none' | 'same_tag' | 'newer_version'
+      newer_tag?: string | null
+      remote_digest_short?: string
+      remote_last_updated?: string
+    }>('docker_check_update', { image: i.name })
+    updateState.value[i.id] = {
+      status: 'done',
+      hasUpdate: r.has_update,
+      kind: r.update_kind,
+      newerTag: r.newer_tag || undefined,
+      remoteDigest: r.remote_digest_short,
+      remoteUpdated: r.remote_last_updated,
+    }
   } catch (e) {
     updateState.value[i.id] = { status: 'error', msg: errorText(e) }
   }
@@ -261,34 +283,66 @@ async function checkUpdate(i: ImageInfo) {
 
 async function checkAllUpdates() {
   checkingAll.value = true
-  const updated: string[] = []
-  for (const i of images.value) {
-    await checkUpdate(i)
-    if (updateState.value[i.id]?.hasUpdate) updated.push(i.name)
+  checkProgress.value = { done: 0, total: images.value.length }
+  const queue = [...images.value]
+  let updated = 0
+  const CONCURRENCY = 3
+  const worker = async () => {
+    while (queue.length) {
+      const i = queue.shift()!
+      await checkUpdate(i)
+      checkProgress.value.done++
+      if (updateState.value[i.id]?.hasUpdate) updated++
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker))
   checkingAll.value = false
-  if (updated.length) {
-    store.toast(`检查完成：${updated.length} 个镜像有新版本（${updated.slice(0, 3).join('、')}${updated.length > 3 ? ' 等' : ''}）`, 'info')
+  if (updated) {
+    store.toast(`检查完成：${updated} 个镜像有新版本可用（行内点「更新」升级）`, 'info')
   } else {
     store.toast('检查完成：所有镜像均为最新')
   }
 }
 
+function updateBadge(s: UpdateState): { text: string; cls: string; title: string } {
+  if (s.status === 'checking') return { text: '检测中…', cls: 'badge-info', title: '' }
+  if (s.status === 'error') return { text: '检测失败', cls: 'badge-err', title: s.msg || '' }
+  if (s.hasUpdate) {
+    return s.kind === 'newer_version' && s.newerTag
+      ? { text: `新版本 ${s.newerTag} 可用`, cls: 'badge-warn', title: `点击「更新」拉取 ${s.newerTag} 并重建容器` }
+      : { text: '有新版本', cls: 'badge-warn', title: `远程 digest: ${s.remoteDigest || ''}` }
+  }
+  return { text: '已是最新', cls: 'badge-ok', title: s.remoteDigest ? `远程 digest: ${s.remoteDigest}` : '' }
+}
+
 async function updateImage(i: ImageInfo) {
   updating.value[i.id] = true
   try {
-    await call<string[]>('docker_pull_image', { image: i.name })
-    // 重建使用该镜像的容器，让新版本生效
+    // 有更高版本 tag 时升级到新 tag；否则拉取同名 tag 的最新 digest
+    const st = updateState.value[i.id]
+    const repo = i.name.includes(':') ? i.name.slice(0, i.name.lastIndexOf(':')) : i.name
+    const target = st?.kind === 'newer_version' && st.newerTag ? `${repo}:${st.newerTag}` : i.name
+    pullLog.value = [`⬇ 拉取 ${target}...`]
+    await call<string[]>('docker_pull_image', { image: target })
+    // 重建使用该镜像的容器，让新版本生效（升级 tag 时容器镜像同步替换）
     const cs = await call<Container[]>('docker_list_containers', { all: true })
     const targets = cs.filter(c => c.image === i.name)
     let rebuilt = 0
     for (const c of targets) {
-      try { await call('docker_recreate_container', { id: c.id }); rebuilt++ }
-      catch (e) { store.toast(`重建容器「${c.name}」失败：${errorText(e)}`, 'err') }
+      try {
+        await call('docker_recreate_container', { id: c.id, image: target !== i.name ? target : null })
+        rebuilt++
+      } catch (e) { store.toast(`重建容器「${c.name}」失败：${errorText(e)}`, 'err') }
     }
     await load()
-    updateState.value[i.id] = { status: 'done', hasUpdate: false, msg: '已更新' }
-    store.toast(`镜像已拉取最新版${targets.length ? `；已重建容器 ${rebuilt}/${targets.length} 个` : '（无使用中的容器）'}`)
+    // 更新后自动复查一次，刷新 digest 状态
+    const fresh = images.value.find(x => x.name === target)
+    if (fresh) {
+      await checkUpdate(fresh)
+    } else {
+      updateState.value[i.id] = { status: 'done', hasUpdate: false, kind: 'none', msg: '已更新' }
+    }
+    store.toast(`镜像已更新到 ${target}${targets.length ? `；已重建容器 ${rebuilt}/${targets.length} 个` : '（无使用中的容器）'}`)
   } catch (e) { store.toast(errorText(e), 'err') }
   finally { updating.value[i.id] = false }
 }
@@ -348,7 +402,8 @@ onMounted(async () => {
         <button class="btn" @click="importImage" :disabled="importing"><AppIcon name="download" :size="13" /> 导入</button>
         <button class="btn" @click="openBuild" :disabled="busy"><AppIcon name="box" :size="13" /> 构建</button>
         <button class="btn" @click="checkAllUpdates" :disabled="checkingAll || loading || !images.length">
-          <span v-if="checkingAll" class="spinner" /> <AppIcon v-else name="refresh" :size="13" /> 检查更新
+          <span v-if="checkingAll" class="spinner" /> <AppIcon v-else name="refresh" :size="13" />
+          {{ checkingAll ? `检查中 ${checkProgress.done}/${checkProgress.total}` : '检查更新' }}
         </button>
         <button class="btn" @click="load" :disabled="loading"><AppIcon name="refresh" :size="13" /> 刷新</button>
       </div>
@@ -414,10 +469,11 @@ onMounted(async () => {
             <td>
               <strong>{{ i.name }}</strong>
               <div v-if="updateState[i.id]" style="margin-top:3px">
-                <span v-if="updateState[i.id].status === 'checking'" class="badge small badge-info">检测中…</span>
-                <span v-else-if="updateState[i.id].hasUpdate" class="badge small badge-warn">有新版本</span>
-                <span v-else-if="updateState[i.id].status === 'done'" class="badge small badge-ok">已是最新</span>
-                <span v-else-if="updateState[i.id].status === 'error'" class="badge small badge-err" :title="updateState[i.id].msg">检测失败</span>
+                <span
+                  class="badge small"
+                  :class="updateBadge(updateState[i.id]).cls"
+                  :title="updateBadge(updateState[i.id]).title"
+                >{{ updateBadge(updateState[i.id]).text }}</span>
               </div>
             </td>
             <td class="mono small">{{ i.id }}</td>
@@ -428,7 +484,8 @@ onMounted(async () => {
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-primary" @click="runTarget=i"><AppIcon name="play" :size="12" /> 运行</button>
                 <button v-if="updateState[i.id]?.hasUpdate" class="btn btn-sm btn-primary" @click="updateImage(i)" :disabled="updating[i.id]">
-                  <span v-if="updating[i.id]" class="spinner" /> <AppIcon v-else name="download" :size="12" /> 更新
+                  <span v-if="updating[i.id]" class="spinner" /> <AppIcon v-else name="download" :size="12" />
+                  {{ updateState[i.id]?.newerTag ? `升级 ${updateState[i.id].newerTag}` : '更新' }}
                 </button>
                 <button v-else class="btn btn-sm" @click="checkUpdate(i)" :disabled="updateState[i.id]?.status === 'checking'">
                   <AppIcon name="search" :size="12" /> 检查
