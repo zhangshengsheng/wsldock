@@ -16,10 +16,11 @@ const router = useRouter()
 const route = useRoute()
 const store = useAppStore()
 
-// 导航重组：工作台 / 编排 / 资源 / 系统
+// 导航分组：工作台 / 编排 / 应用 / 资源 / 系统
 const navGroups = [
   { label: '工作台', icon: 'workspace', items: ['dashboard', 'containers', 'images', 'logs'] },
-  { label: '编排', icon: 'compose', items: ['compose', 'templates'] },
+  { label: '编排', icon: 'compose', items: ['compose'] },
+  { label: '应用', icon: 'package', items: ['store'] },
   { label: '资源', icon: 'networks', items: ['resources'] },
   { label: '系统', icon: 'system', items: ['system', 'settings'] },
 ]
@@ -35,6 +36,35 @@ const pageSub = computed(() => {
 
 const palette = ref<InstanceType<typeof CommandPalette> | null>(null)
 const updateOpen = ref(false)
+
+// ==================== 主题切换 ====================
+const themeOpen = ref(false)
+const themeOptions = [
+  { value: 'dark', label: '深色', desc: '沉稳专业', icon: 'moon' },
+  { value: 'light', label: '明亮', desc: '清爽通透', icon: 'sun' },
+  { value: 'system', label: '跟随系统', desc: '自动适配', icon: 'monitor' },
+  { value: 'sepia', label: '护眼', desc: '暖色纸张', icon: 'leaf' },
+  { value: 'nord', label: '极光', desc: '冷蓝灰调', icon: 'cloud' },
+] as const
+const themeIcon = computed(() =>
+  themeOptions.find(o => o.value === store.themeMode)?.icon || 'moon'
+)
+
+/** 把生效主题同步到 DOM：data-theme 驱动配色，.dark 兼容既有逻辑 */
+function applyTheme(theme: string) {
+  const root = document.documentElement
+  root.dataset.theme = theme
+  root.classList.toggle('dark', theme === 'dark' || theme === 'nord')
+}
+
+function chooseTheme(mode: typeof themeOptions[number]['value']) {
+  store.setThemeMode(mode)
+  themeOpen.value = false
+}
+
+function onDocClickForTheme(e: MouseEvent) {
+  if (!(e.target as HTMLElement).closest('.theme-area')) themeOpen.value = false
+}
 
 // 顶栏更新入口：有可用更新 / 下载中 / 待重启时才显示
 const showUpdateChip = computed(() =>
@@ -56,9 +86,17 @@ function toggleNotif() {
 function onDocClickForNotif(e: MouseEvent) {
   if (!(e.target as HTMLElement).closest('.notif-area')) notifOpen.value = false
 }
-onMounted(() => document.addEventListener('click', onDocClickForNotif))
+onMounted(() => {
+  document.addEventListener('click', onDocClickForNotif)
+  document.addEventListener('click', onDocClickForTheme)
+})
+let healthTimer: ReturnType<typeof setInterval> | null = null
+
 onUnmounted(() => {
   document.removeEventListener('click', onDocClickForNotif)
+  document.removeEventListener('click', onDocClickForTheme)
+  if (healthTimer) clearInterval(healthTimer)
+  store.cleanupEventListeners()
   unTrayNav?.()
   unTrayCheck?.()
   unTrayMaint?.()
@@ -111,7 +149,6 @@ const actionText: Record<string, string> = {
 watch(() => store.apiOnline, (online) => { if (online) store.startEvents() })
 
 onMounted(async () => {
-  document.documentElement.classList.toggle('dark', store.dark)
   await loadCurrentVersion()
   try {
     await store.setupEventListeners()
@@ -134,14 +171,11 @@ onMounted(async () => {
   if (store.prefixTemplate) {
     try { await call('proxy_set_prefix', { template: store.prefixTemplate }) } catch {}
   }
-  setInterval(() => { if (!store.loading) store.refreshHealth() }, 15000)
+  healthTimer = setInterval(() => { if (!store.loading) store.refreshHealth() }, 15000)
   scheduleStartupCheck()
 })
 
-watch(() => store.dark, (v) => {
-  document.documentElement.classList.toggle('dark', v)
-  localStorage.setItem('wsldock_theme', v ? 'dark' : 'light')
-})
+watch(() => store.effectiveTheme, (theme) => applyTheme(theme), { immediate: true })
 
 function goto(name: string) { router.push({ name }) }
 function isActive(name: string) { return route.name === name }
@@ -190,13 +224,29 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
             <AppIcon v-else name="refresh" :size="14" />
             {{ store.loading ? '连接中' : '刷新状态' }}
           </button>
-          <button
-            class="btn btn-ghost btn-icon btn-sm"
-            :title="store.dark ? '切换到浅色' : '切换到深色'"
-            @click="store.dark = !store.dark"
-          >
-            <AppIcon :name="store.dark ? 'sun' : 'moon'" :size="14" />
-          </button>
+          <div class="theme-area">
+            <button
+              class="btn btn-ghost btn-icon btn-sm"
+              title="外观主题"
+              @click.stop="themeOpen = !themeOpen"
+            >
+              <AppIcon :name="themeIcon" :size="14" />
+            </button>
+            <div v-if="themeOpen" class="theme-menu">
+              <div class="theme-menu-head">外观主题</div>
+              <button
+                v-for="o in themeOptions" :key="o.value"
+                class="theme-menu-item"
+                :class="{ active: store.themeMode === o.value }"
+                @click.stop="chooseTheme(o.value)"
+              >
+                <AppIcon :name="o.icon" :size="14" />
+                <span class="theme-menu-label">{{ o.label }}</span>
+                <span class="theme-menu-desc">{{ o.desc }}</span>
+                <AppIcon v-if="store.themeMode === o.value" name="check" :size="13" />
+              </button>
+            </div>
+          </div>
         </div>
         <div class="row small muted" style="margin-top:8px; padding:0 4px">
           <span class="mono">v{{ updateState.current || '1.0.0' }}</span>
@@ -290,6 +340,50 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
 </template>
 
 <style scoped>
+/* 主题快捷菜单（从侧栏底部向上弹出） */
+.theme-area { position: relative; }
+.theme-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 210px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  z-index: 80;
+}
+.theme-menu-head {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.theme-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+}
+.theme-menu-item:hover { background: var(--panel-2); color: var(--text); }
+.theme-menu-item.active { background: var(--accent-soft); color: var(--accent-2); }
+.theme-menu-label { font-weight: 500; white-space: nowrap; }
+.theme-menu-desc { margin-left: auto; font-size: 10px; color: var(--faint); }
+
 .notif-badge {
   position: absolute;
   top: -5px;
@@ -345,11 +439,11 @@ function metaOf(name: string) { return router.getRoutes().find(r => r.name === n
   cursor: pointer;
   transition: background .15s ease, border-color .15s ease;
 }
-.update-chip:hover { background: rgba(96, 132, 255, .18); }
+.update-chip:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .update-dot {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent-2);
-  box-shadow: 0 0 0 3px rgba(96, 132, 255, .18);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .update-chip.busy .update-dot { animation: blink 1s ease infinite; }
 @keyframes blink { 50% { opacity: .3; } }

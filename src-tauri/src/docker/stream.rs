@@ -177,17 +177,20 @@ where
         stop_reader.store(true, Ordering::Relaxed);
     });
 
-    terminals()
-        .lock()
-        .unwrap()
-        .insert(session_id.to_string(), TerminalSession { exec_id, writer, stop });
+    if let Ok(mut map) = terminals().lock() {
+        map.insert(session_id.to_string(), TerminalSession { exec_id, writer, stop });
+    } else {
+        return Err("终端会话表锁不可用，请重试".into());
+    }
 
     Ok(())
 }
 
 /// 向终端写输入。
 pub fn terminal_input(session_id: &str, data: &[u8]) -> Result<(), String> {
-    let mut map = terminals().lock().unwrap();
+    let mut map = terminals()
+        .lock()
+        .map_err(|_| "终端会话已断开（锁不可用）".to_string())?;
     if let Some(s) = map.get_mut(session_id) {
         s.writer.write_all(data).map_err(|e| {
             let _ = s.stop.store(true, Ordering::Relaxed);
@@ -201,7 +204,9 @@ pub fn terminal_input(session_id: &str, data: &[u8]) -> Result<(), String> {
 /// 调整终端尺寸（通过 exec resize API）。
 pub fn terminal_resize(base: &str, session_id: &str, w: u32, h: u32) -> Result<(), String> {
     let exec_id = {
-        let map = terminals().lock().unwrap();
+        let map = terminals()
+            .lock()
+            .map_err(|_| "终端会话已断开（锁不可用）".to_string())?;
         match map.get(session_id) {
             Some(s) => s.exec_id.clone(),
             None => return Err("终端会话不存在".to_string()),
@@ -239,9 +244,11 @@ pub fn close_terminal(session_id: &str) {
 pub fn terminal_alive(session_id: &str) -> bool {
     terminals()
         .lock()
-        .unwrap()
-        .get(session_id)
-        .map(|s| !s.stop.load(Ordering::Relaxed))
+        .map(|map| {
+            map.get(session_id)
+                .map(|s| !s.stop.load(Ordering::Relaxed))
+                .unwrap_or(false)
+        })
         .unwrap_or(false)
 }
 
@@ -376,7 +383,9 @@ fn streams() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
 pub fn register_stream(key: &str) -> Arc<AtomicBool> {
     stop_stream(key);
     let stop = Arc::new(AtomicBool::new(false));
-    streams().lock().unwrap().insert(key.to_string(), stop.clone());
+    if let Ok(mut map) = streams().lock() {
+        map.insert(key.to_string(), stop.clone());
+    }
     stop
 }
 

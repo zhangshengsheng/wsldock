@@ -14,7 +14,11 @@ use serde_json::{json, Value};
 use wsldock_lib::tools;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // 只读模式：--read-only 或 WSLDOCK_READ_ONLY=1，CLI / MCP 同时生效
+    let read_only_flag = args.iter().any(|a| a == "--read-only");
+    if read_only_flag { args.retain(|a| a != "--read-only"); }
+    tools::set_read_only(read_only_flag);
     if args.is_empty() {
         print_help();
         std::process::exit(2);
@@ -135,7 +139,12 @@ fn print_help() {
     println!("  wsl-install-at <发行版> <位置> / wsl-reinstall <发行版>");
     println!("  set-distro <发行版> / dd-migrate <目标> <tar> / dd-uninstall");
     println!("\n  mcp                        启动 MCP server（AI 接入）");
-    println!("\n全局:  --json  以 JSON 输出（ps/images/networks/volumes/distros/df 等）");
+    println!("\n全局:");
+    println!("  --json          以 JSON 输出（ps/images/networks/volumes/distros/df 等）");
+    println!("  --read-only     只读模式，拒绝一切写操作（等价 WSLDOCK_READ_ONLY=1）");
+    println!("  --confirm / -y  破坏性操作的确认门（MCP 需传参数 confirm=true）");
+    println!("  --password-stdin 从 stdin 读推送密码（推荐），或设 WSLDOCK_REGISTRY_PASSWORD");
+    println!("  注意：--password 明文出现在进程列表，仅作兼容用途");
 }
 
 /// CLI 子命令 → 工具调用。
@@ -158,6 +167,7 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             "--tail" => { i += 1; let v: u64 = rest.get(i).ok_or("--tail 缺参数")?.parse().map_err(|_| "--tail 需要数字")?; j.insert("tail".into(), v.into()); }
             "--force" => { j.insert("force".into(), true.into()); }
             "--all" => { j.insert("all".into(), true.into()); }
+            "--confirm" | "-y" => { j.insert("confirm".into(), true.into()); }
             "-f" => { i += 1; j.insert("file".into(), serde_json::Value::String(rest.get(i).ok_or("-f 缺参数")?.clone())); }
             "-e" | "--env" => { i += 1; let arr = j.entry("env").or_insert_with(|| serde_json::Value::Array(vec![])); if let serde_json::Value::Array(arr) = arr { arr.push(rest.get(i).ok_or("-e 缺参数")?.clone().into()); } }
             "-p" | "--publish" => { i += 1; let v = rest.get(i).ok_or("-p 缺参数")?; let mut it = v.splitn(2, ':'); let host = it.next().unwrap_or("").to_string(); let container = it.next().unwrap_or(&host).to_string(); let arr = j.entry("ports").or_insert_with(|| serde_json::Value::Array(vec![])); if let serde_json::Value::Array(arr) = arr { arr.push(serde_json::json!({"host": host, "container": container})); } }
@@ -173,7 +183,14 @@ fn dispatch(args: &[String]) -> Result<String, String> {
             "--author" => { i += 1; j.insert("author".into(), serde_json::Value::String(rest.get(i).ok_or("--author 缺参数")?.clone())); }
             "--message" => { i += 1; j.insert("message".into(), serde_json::Value::String(rest.get(i).ok_or("--message 缺参数")?.clone())); }
             "--username" => { i += 1; j.insert("username".into(), serde_json::Value::String(rest.get(i).ok_or("--username 缺参数")?.clone())); }
+            // --password 走命令行，本机进程列表可见；推荐 --password-stdin 或环境变量
             "--password" => { i += 1; j.insert("password".into(), serde_json::Value::String(rest.get(i).ok_or("--password 缺参数")?.clone())); }
+            "--password-stdin" => {
+                let mut buf = String::new();
+                std::io::stdin().read_line(&mut buf).map_err(|e| format!("读取密码失败: {}", e))?;
+                let pw = buf.trim_end_matches(|c| c == '\r' || c == '\n').to_string();
+                j.insert("password".into(), serde_json::Value::String(pw));
+            }
             "--context" => { i += 1; j.insert("context_dir".into(), serde_json::Value::String(rest.get(i).ok_or("--context 缺参数")?.clone())); }
             "--dockerfile" => { i += 1; j.insert("dockerfile".into(), serde_json::Value::String(rest.get(i).ok_or("--dockerfile 缺参数")?.clone())); }
             "--image" => { i += 1; j.insert("image".into(), serde_json::Value::String(rest.get(i).ok_or("--image 缺参数")?.clone())); }
@@ -420,6 +437,13 @@ fn dispatch(args: &[String]) -> Result<String, String> {
         _ => {}
     }
 
+    // 推送密码优先从环境变量读取，避免出现在命令行/进程列表
+    if subject == "push_image" && j.get("password").is_none() {
+        if let Ok(pw) = std::env::var("WSLDOCK_REGISTRY_PASSWORD") {
+            if !pw.is_empty() { j.insert("password".into(), serde_json::Value::String(pw)); }
+        }
+    }
+
     let result = tools::exec_tool(subject, &Value::Object(j))?;
     // 列表类命令若未指定 --json，输出人类可读摘要
     if !json_out {
@@ -517,6 +541,7 @@ fn mcp_main() {
             "notifications/initialized" | "notifications/cancelled" => continue,
             "tools/list" => {
                 let tool_list: Vec<Value> = tools::TOOLS.iter()
+                    .filter(|(n, _)| !tools::read_only() || !tools::is_write_tool(n))
                     .map(|(n, d)| json!({
                         "name": n,
                         "description": d,

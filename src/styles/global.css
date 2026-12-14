@@ -1,7 +1,10 @@
 /* ============================================================
-   wsldock 设计系统 v1.0
+   wsldock 设计系统 v1.1
    深色优先的专业工具风格（Linear / Railway 气质）
-   - 深色为默认主题，浅色通过移除 .dark 类切换
+   - 主题通过 <html data-theme="..."> 切换：
+     dark（深色）/ light（明亮）/ sepia（护眼）/ nord（极光）
+     system 模式会在 JS 中展开为 dark 或 light
+   - .dark 类同步保留，供 CodeMirror 等既有逻辑判断
    - 类名保持稳定，旧页面无需改标记即可受益
    ============================================================ */
 
@@ -39,6 +42,16 @@
   --violet: #a78bfa;
   --violet-soft: rgba(167, 139, 250, 0.12);
 
+  /* 派生色：按钮强调色文字 / 选区 / 日志 / 品牌渐变 */
+  --on-accent: #ffffff;
+  --selection: rgba(96, 132, 255, 0.3);
+  --log-bg: #07090d;
+  --log-fg: #b9c4d6;
+  --log-border: #191e29;
+  --brand-a: #6f8dff;
+  --brand-b: #4b6bf0;
+  --brand-c: #7c5cf5;
+
   /* 几何与动效 */
   --radius-lg: 14px;
   --radius: 10px;
@@ -59,8 +72,8 @@
   text-rendering: optimizeLegibility;
 }
 
-/* 浅色主题：默认深色，仅当未挂 .dark 时生效 */
-:root:not(.dark) {
+/* 明亮：清爽的冷灰白，适合光线充足的环境 */
+:root[data-theme="light"] {
   --bg: #f6f7fb;
   --bg-2: #eef1f7;
   --panel: #ffffff;
@@ -88,11 +101,107 @@
   --danger-soft: rgba(220, 53, 69, 0.09);
   --violet: #7c5cf5;
   --violet-soft: rgba(124, 92, 245, 0.1);
+  --on-accent: #ffffff;
+  --selection: rgba(59, 99, 240, 0.2);
+  --log-bg: #0d1117;
+  --log-fg: #c9d4e3;
+  --log-border: #1c2330;
+  --brand-a: #6f8dff;
+  --brand-b: #4b6bf0;
+  --brand-c: #7c5cf5;
   --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.06);
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 12px 32px -20px rgba(16, 24, 40, 0.22);
   --shadow-lg: 0 32px 80px -28px rgba(16, 24, 40, 0.3);
   --ring: 0 0 0 3px rgba(59, 99, 240, 0.16);
   color-scheme: light;
+}
+
+/* 护眼：低蓝光暖纸色，长时间阅读更柔和 */
+:root[data-theme="sepia"] {
+  --bg: #f4efe6;
+  --bg-2: #ece5d8;
+  --panel: #fbf7ef;
+  --panel-2: #f4ede1;
+  --panel-3: #ebe2d3;
+  --panel-hover: #f0e8da;
+  --border: rgba(80, 60, 35, 0.12);
+  --border-strong: rgba(80, 60, 35, 0.2);
+  --border-accent: rgba(160, 96, 40, 0.35);
+  --text: #2e2a24;
+  --text-2: #514a3f;
+  --muted: #887c6a;
+  --faint: #b3a795;
+  --accent: #b5672f;
+  --accent-2: #9a5322;
+  --accent-ink: #fff6ea;
+  --accent-soft: rgba(181, 103, 47, 0.12);
+  --accent-softer: rgba(181, 103, 47, 0.06);
+  --accent-hover: #a25a28;
+  --success: #3f7d52;
+  --success-soft: rgba(63, 125, 82, 0.12);
+  --warning: #a86a12;
+  --warning-soft: rgba(168, 106, 18, 0.12);
+  --danger: #b5463c;
+  --danger-soft: rgba(181, 70, 60, 0.1);
+  --violet: #7a5aa6;
+  --violet-soft: rgba(122, 90, 166, 0.1);
+  --on-accent: #fff8f0;
+  --selection: rgba(181, 103, 47, 0.22);
+  --log-bg: #2a241d;
+  --log-fg: #d8cbb5;
+  --log-border: #4a3f31;
+  --brand-a: #d09a5e;
+  --brand-b: #b5672f;
+  --brand-c: #8c6b4a;
+  --shadow-xs: 0 1px 2px rgba(74, 56, 32, 0.06);
+  --shadow: 0 1px 2px rgba(74, 56, 32, 0.05), 0 12px 32px -20px rgba(74, 56, 32, 0.25);
+  --shadow-lg: 0 32px 80px -28px rgba(74, 56, 32, 0.32);
+  --ring: 0 0 0 3px rgba(181, 103, 47, 0.18);
+  color-scheme: light;
+}
+
+/* 极光：Nord 风格冷蓝灰深色，对比柔和不易疲劳 */
+:root[data-theme="nord"] {
+  --bg: #2e3440;
+  --bg-2: #292f3a;
+  --panel: #3b4252;
+  --panel-2: #434c5e;
+  --panel-3: #4c566a;
+  --panel-hover: #454e5f;
+  --border: rgba(229, 233, 240, 0.09);
+  --border-strong: rgba(229, 233, 240, 0.18);
+  --border-accent: rgba(136, 192, 208, 0.35);
+  --text: #eceff4;
+  --text-2: #d8dee9;
+  --muted: #a9b2c3;
+  --faint: #7b879b;
+  --accent: #88c0d0;
+  --accent-2: #a3d0db;
+  --accent-ink: #2e3440;
+  --accent-soft: rgba(136, 192, 208, 0.13);
+  --accent-softer: rgba(136, 192, 208, 0.07);
+  --accent-hover: #9fd0dd;
+  --success: #a3be8c;
+  --success-soft: rgba(163, 190, 140, 0.13);
+  --warning: #ebcb8b;
+  --warning-soft: rgba(235, 203, 139, 0.13);
+  --danger: #bf616a;
+  --danger-soft: rgba(191, 97, 106, 0.13);
+  --violet: #b48ead;
+  --violet-soft: rgba(180, 142, 173, 0.13);
+  --on-accent: #2e3440;
+  --selection: rgba(136, 192, 208, 0.28);
+  --log-bg: #242933;
+  --log-fg: #d8dee9;
+  --log-border: #3b4252;
+  --brand-a: #88c0d0;
+  --brand-b: #5e81ac;
+  --brand-c: #b48ead;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px -18px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 32px 80px -24px rgba(0, 0, 0, 0.6);
+  --ring: 0 0 0 3px rgba(136, 192, 208, 0.22);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -108,7 +217,7 @@ body { transition: background-color .2s ease, color .2s ease; }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent); text-decoration: none; }
 code { font-size: .92em; }
-::selection { background: rgba(96, 132, 255, 0.3); }
+::selection { background: var(--selection); }
 
 /* 滚动条 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -204,12 +313,12 @@ code { font-size: .92em; }
 
 .btn-primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-.btn-primary:hover { background: var(--accent-hover); color: #fff; border-color: rgba(255, 255, 255, 0.18); }
-.btn-danger { color: var(--danger); border-color: rgba(255, 107, 107, 0.3); background: var(--panel); }
+.btn-primary:hover { background: var(--accent-hover); color: var(--on-accent); border-color: rgba(255, 255, 255, 0.18); }
+.btn-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 32%, transparent); background: var(--panel); }
 .btn-danger:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn-ghost:hover { background: var(--panel-2); border-color: var(--border); color: var(--text); }
@@ -289,10 +398,10 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
   border: 1px solid transparent;
   white-space: nowrap;
 }
-.badge-ok { background: var(--success-soft); color: var(--success); border-color: rgba(61, 220, 151, 0.18); }
-.badge-warn { background: var(--warning-soft); color: var(--warning); border-color: rgba(245, 180, 85, 0.18); }
-.badge-err { background: var(--danger-soft); color: var(--danger); border-color: rgba(255, 107, 107, 0.18); }
-.badge-info { background: var(--accent-soft); color: var(--accent-2); border-color: rgba(96, 132, 255, 0.2); }
+.badge-ok { background: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success) 22%, transparent); }
+.badge-warn { background: var(--warning-soft); color: var(--warning); border-color: color-mix(in srgb, var(--warning) 22%, transparent); }
+.badge-err { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 22%, transparent); }
+.badge-info { background: var(--accent-soft); color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 24%, transparent); }
 .badge-neutral { background: var(--panel-3); color: var(--muted); border-color: var(--border); }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
@@ -363,7 +472,7 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(150deg, #6f8dff, #4b6bf0 60%, #7c5cf5);
+  background: linear-gradient(150deg, var(--brand-a), var(--brand-b) 60%, var(--brand-c));
   box-shadow: 0 4px 14px -6px rgba(96, 132, 255, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   flex-shrink: 0;
 }
@@ -503,7 +612,7 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
 
 .error-panel {
   background: var(--danger-soft);
-  border: 1px solid rgba(255, 107, 107, 0.22);
+  border: 1px solid color-mix(in srgb, var(--danger) 26%, transparent);
   border-radius: var(--radius-sm);
   padding: 12px 14px;
   color: var(--danger);
@@ -544,9 +653,9 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
 
 /* ============================ 日志 ============================ */
 .log-viewer {
-  background: #07090d;
-  color: #b9c4d6;
-  border: 1px solid #191e29;
+  background: var(--log-bg);
+  color: var(--log-fg);
+  border: 1px solid var(--log-border);
   border-radius: var(--radius-sm);
   padding: 12px 14px;
   font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
@@ -556,7 +665,6 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
   white-space: pre-wrap;
   word-break: break-all;
 }
-:root:not(.dark) .log-viewer { background: #0d1117; }
 
 /* ============================ 抽屉 ============================ */
 .drawer {
@@ -673,10 +781,10 @@ textarea.input { height: auto; padding: 9px 11px; line-height: 1.55; resize: ver
   background: var(--panel-2);
   color: var(--text-2);
 }
-.stat-icon.i-blue { background: var(--accent-soft); color: var(--accent-2); border-color: rgba(96, 132, 255, 0.18); }
-.stat-icon.i-green { background: var(--success-soft); color: var(--success); border-color: rgba(61, 220, 151, 0.18); }
-.stat-icon.i-amber { background: var(--warning-soft); color: var(--warning); border-color: rgba(245, 180, 85, 0.18); }
-.stat-icon.i-violet { background: var(--violet-soft); color: var(--violet); border-color: rgba(167, 139, 250, 0.18); }
+.stat-icon.i-blue { background: var(--accent-soft); color: var(--accent-2); border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+.stat-icon.i-green { background: var(--success-soft); color: var(--success); border-color: color-mix(in srgb, var(--success) 22%, transparent); }
+.stat-icon.i-amber { background: var(--warning-soft); color: var(--warning); border-color: color-mix(in srgb, var(--warning) 22%, transparent); }
+.stat-icon.i-violet { background: var(--violet-soft); color: var(--violet); border-color: color-mix(in srgb, var(--violet) 22%, transparent); }
 .stat-body { min-width: 0; }
 .stat-num { font-size: 21px; font-weight: 650; letter-spacing: -.025em; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .stat-cap { font-size: 11.5px; color: var(--muted); margin-top: 2px; }

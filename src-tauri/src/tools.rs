@@ -10,6 +10,51 @@
 use crate::backend::{compose, docker as docker_backend, migration, proxy, versions, wsl};
 use crate::docker::client::{DockerClient, PortMap, RunSpec};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 破坏性工具：会删除数据、卸载/重装组件或中断运行中的服务。
+/// 与 GUI 的 ConfirmDialog 对等——MCP/CLI 通道必须显式传 confirm=true 才会执行。
+pub const DESTRUCTIVE_TOOLS: &[&str] = &[
+    "remove_container", "remove_image", "remove_network", "remove_volume",
+    "fs_delete", "prune", "compose_down", "compose_write_file",
+    "container_action", "engine_control", "recreate_container",
+    "move_vhdx", "migrate_docker_data", "dd_migrate", "dd_uninstall",
+    "wsl_shutdown", "wsl_reinstall",
+    "versions_update_docker", "versions_update_wsl",
+    "install_docker", "configure_daemon",
+];
+
+/// 会改变系统状态的工具（含破坏性）。只读模式下这些工具全部拒绝。
+/// 未列入者视为读操作（查询/导出诊断信息等）。
+pub const WRITE_TOOLS: &[&str] = &[
+    "engine_control", "container_action", "remove_container", "run_container",
+    "pull_image", "remove_image", "create_network", "remove_network",
+    "create_volume", "remove_volume", "compose_up", "compose_down", "compose_restart",
+    "prune", "clone_container", "recreate_container", "rename_container",
+    "commit_container", "export_container", "export_image", "tag_image",
+    "push_image", "build_image", "scan_image", "fs_delete", "fs_upload",
+    "export_container_logs", "fs_download", "proxy_set", "engine_set_endpoint",
+    "compose_install", "compose_write_file", "wsl_install", "wsl_install_at_location",
+    "wsl_update", "wsl_shutdown", "wsl_reinstall", "set_distro", "install_docker",
+    "fix_permission", "configure_daemon", "create_context", "move_vhdx",
+    "migrate_docker_data", "dd_migrate", "dd_uninstall",
+    "versions_update_docker", "versions_update_wsl",
+];
+
+static READ_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// 由 CLI 在启动时根据 --read-only 设置；WSLDOCK_READ_ONLY=1 也生效。
+pub fn set_read_only(v: bool) { READ_ONLY.store(v, Ordering::Relaxed); }
+
+pub fn read_only() -> bool {
+    READ_ONLY.load(Ordering::Relaxed)
+        || std::env::var("WSLDOCK_READ_ONLY")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
+pub fn is_destructive(name: &str) -> bool { DESTRUCTIVE_TOOLS.contains(&name) }
+pub fn is_write_tool(name: &str) -> bool { WRITE_TOOLS.contains(&name) }
 
 /// 工具名称与描述（MCP tools/list 与 CLI help 共用）。
 pub const TOOLS: &[(&str, &str)] = &[
@@ -107,7 +152,7 @@ pub const TOOLS: &[(&str, &str)] = &[
 
 /// 参数的简要 schema（MCP tools/list 用，宽松 schema：对象 + 描述）。
 pub fn tool_schema(name: &str) -> Value {
-    match name {
+    let mut schema = match name {
         "list_containers" => json!({"type":"object","properties":{"all":{"type":"boolean","description":"是否包含已停止容器"}}}),
         "container_action" => json!({"type":"object","required":["id","action"],"properties":{"id":{"type":"string","description":"容器 ID 或名称"},"action":{"type":"string","enum":["start","stop","restart","pause","unpause","kill"]}}}),
         "remove_container" => json!({"type":"object","required":["id"],"properties":{"id":{"type":"string"},"force":{"type":"boolean","description":"运行中容器需 force=true"}}}),
@@ -189,7 +234,25 @@ pub fn tool_schema(name: &str) -> Value {
         "dd_migrate" => json!({"type":"object","required":["target","tar_path"],"properties":{"target":{"type":"string"},"tar_path":{"type":"string"}}}),
         "dd_uninstall" => json!({"type":"object","properties":{}}),
         _ => json!({"type":"object","properties":{}}),
+    };
+    // 破坏性工具在 schema 中声明 confirm 必填，MCP 客户端据此提示用户
+    if is_destructive(name) {
+        if let Value::Object(map) = &mut schema {
+            if let Some(Value::Object(props)) = map.get_mut("properties") {
+                props.insert("confirm".into(), json!({
+                    "type": "boolean",
+                    "description": "破坏性操作确认门：必须为 true 才会执行，缺省将拒绝"
+                }));
+            }
+            let required = map.entry("required").or_insert_with(|| Value::Array(vec![]));
+            if let Value::Array(arr) = required {
+                if !arr.iter().any(|v| v.as_str() == Some("confirm")) {
+                    arr.push(json!("confirm"));
+                }
+            }
+        }
     }
+    schema
 }
 
 fn client() -> DockerClient {
@@ -253,6 +316,21 @@ where
 
 /// 统一执行入口。返回文本（pretty JSON 或人类可读），错误为 Err。
 pub fn exec_tool(name: &str, args: &Value) -> Result<String, String> {
+    // 只读模式：拒绝所有写操作，与 MCP tools/list 的过滤保持一致
+    if read_only() && is_write_tool(name) {
+        return Err(format!(
+            "工具 {} 会改变系统状态，当前处于只读模式（--read-only 或 WSLDOCK_READ_ONLY=1），已拒绝执行。",
+            name
+        ));
+    }
+    // 破坏性操作确认门：与 GUI 的 ConfirmDialog 对等，防止 AI Agent 误调用
+    if is_destructive(name) && !arg_bool(args, "confirm") {
+        return Err(format!(
+            "工具 {} 是破坏性操作，必须显式传 confirm=true 才会执行。\n\
+             请确认影响范围后，在参数中加入 \"confirm\": true 重试。",
+            name
+        ));
+    }
     let args = args.clone();
     match name {
         // ==================== 状态与引擎 ====================

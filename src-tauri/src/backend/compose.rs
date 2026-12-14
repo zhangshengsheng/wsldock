@@ -379,5 +379,3 @@ fn decode_base64(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-#[allow(unused_imports)]
-use super::command::run_in_distro_streaming as _rirs_alias;

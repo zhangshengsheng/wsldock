@@ -69,6 +69,7 @@ function toggle(name: string) {
 const composeAvailable = ref<boolean | null>(null)
 const installing = ref(false)
 const installLog = ref<string[]>([])
+const installTaskId = ref('')
 let unlistenInstall: (() => void) | null = null
 
 async function checkCompose() {
@@ -79,8 +80,9 @@ async function checkCompose() {
 async function installCompose() {
   installing.value = true
   installLog.value = ['开始安装 Compose 插件...']
+  installTaskId.value = store.addTask('安装 Compose 插件')
   try {
-    const okNow = await call<boolean>('compose_install')
+    const okNow = await call<boolean>('compose_install', { taskId: installTaskId.value })
     installLog.value = [...installLog.value, okNow ? '✓ 安装完成，compose 已可用' : '安装完成，但验证未通过']
     if (okNow) store.toast('Compose 插件安装完成')
     await checkCompose()
@@ -213,8 +215,9 @@ async function composeOp(op: 'up' | 'down' | 'restart') {
   opRunning.value = true
   opLog.value = [`▶ docker compose ${op} -f ${activePath.value}`]
   const cmdName = op === 'up' ? 'compose_up' : op === 'down' ? 'compose_down' : 'compose_restart'
+  const taskId = store.addTask(`docker compose ${op}`)
   try {
-    await call(cmdName, { file: activePath.value, project: '' })
+    await call(cmdName, { file: activePath.value, project: '', taskId })
     opLog.value = [...opLog.value, '✓ 完成']
     await load()
     await loadServices()
@@ -226,8 +229,9 @@ async function downRunningProject() {
   const name = stopProject.value
   if (!name) return
   opRunning.value = true
+  const taskId = store.addTask(`停止 compose 项目 ${name}`)
   try {
-    await call('compose_down', { file: '', project: name })
+    await call('compose_down', { file: '', project: name, taskId })
     store.toast(`已停止项目 ${name}`)
     await load()
   } catch (e) { store.toast(errorText(e), 'err') }
@@ -499,8 +503,10 @@ onUnmounted(() => { unmountEditor(); unlistenInstall?.() })
 
 onMounted(async () => {
   const { listen } = await import('@tauri-apps/api/event')
-  unlistenInstall = await listen<{ task: string; line: string }>('task:log', (e) => {
+  unlistenInstall = await listen<{ task: string; taskId?: string; line: string }>('task:log', (e) => {
     if (e.payload.task !== 'compose-install') return
+    // 有 taskId 时精确归属到本次安装，避免并发任务串日志
+    if (e.payload.taskId && e.payload.taskId !== installTaskId.value) return
     installLog.value = [...installLog.value.slice(-200), e.payload.line]
   })
   await Promise.all([load(), checkCompose()])

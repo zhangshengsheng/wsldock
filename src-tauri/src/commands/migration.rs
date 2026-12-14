@@ -34,8 +34,9 @@ pub async fn dd_migrate(
     app: tauri::AppHandle,
     target_distro: String,
     tar_path: String,
+    task_id: Option<String>,
 ) -> ApiResponse<serde_json::Value> {
-    migrate_docker_common(app, migration::DD_DATA_DISTRO.to_string(), target_distro, tar_path, "migrate").await
+    migrate_docker_common(app, migration::DD_DATA_DISTRO.to_string(), target_distro, tar_path, "migrate", task_id.unwrap_or_default()).await
 }
 
 /// 通用发行版间无损迁移（无需注销/重装 WSL）：source 任意发行版 → target 任意发行版。
@@ -44,14 +45,14 @@ pub async fn wsl_migrate_docker(
     app: tauri::AppHandle,
     source: String,
     target: String,
+    task_id: Option<String>,
 ) -> ApiResponse<serde_json::Value> {
-    // 临时归档放 Windows 临时目录
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let tar_path = format!("C:/Windows/Temp/wsldock-migrate-{}.tar.gz", ts);
-    migrate_docker_common(app, source, target, tar_path, "distro_migrate").await
+    // 临时归档放当前用户隔离的临时目录，随机文件名避免可预测路径（TOCTOU）
+    let tar_path = std::env::temp_dir()
+        .join(format!("wsldock-migrate-{}.tar.gz", uuid::Uuid::new_v4()))
+        .to_string_lossy()
+        .into_owned();
+    migrate_docker_common(app, source, target, tar_path, "distro_migrate", task_id.unwrap_or_default()).await
 }
 
 async fn migrate_docker_common(
@@ -60,11 +61,13 @@ async fn migrate_docker_common(
     target_distro: String,
     tar_path: String,
     task_name: &'static str,
+    task_id: String,
 ) -> ApiResponse<serde_json::Value> {
     let app2 = app.clone();
+    let log_task_id = task_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": task_name, "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": task_name, "taskId": log_task_id, "line": line }));
         };
         migration::migrate_docker_data(&source, &target_distro, &tar_path, emit)
     })
@@ -72,7 +75,7 @@ async fn migrate_docker_common(
 
     match result {
         Ok(out) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": task_name, "success": out.success }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": task_name, "taskId": task_id, "success": out.success }));
             if out.success {
                 ok(serde_json::json!({ "success": true, "output": out.combined() }))
             } else {
@@ -84,11 +87,12 @@ async fn migrate_docker_common(
 }
 
 #[tauri::command]
-pub async fn dd_uninstall(app: tauri::AppHandle) -> ApiResponse<serde_json::Value> {
+pub async fn dd_uninstall(app: tauri::AppHandle, task_id: Option<String>) -> ApiResponse<serde_json::Value> {
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "uninstall", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "uninstall", "taskId": task_id, "line": line }));
         };
         migration::uninstall_docker_desktop(emit)
     })
@@ -113,12 +117,15 @@ pub async fn wsl_reinstall(
     app: tauri::AppHandle,
     distro: String,
     location: Option<String>,
-) -> ApiResponse<serde_json::Value> {    let app2 = app.clone();
+    task_id: Option<String>,
+) -> ApiResponse<serde_json::Value> {
+    let app2 = app.clone();
     let d = distro.clone();
     let loc = location.unwrap_or_default();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "reinstall", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "reinstall", "taskId": task_id, "line": line }));
         };
         migration::reinstall_wsl(&d, &loc, emit)
     })
@@ -148,16 +155,19 @@ pub async fn wsl_move_vhdx(
     state: State<'_, AppState>,
     distro: String,
     target_dir: String,
+    task_id: Option<String>,
 ) -> ApiResponse<serde_json::Value> {
     let app2 = app.clone();
     let d = distro.clone();
     let dir = target_dir.clone();
+    let task_id = task_id.unwrap_or_default();
+    let log_task_id = task_id.clone();
     // 进入维护模式：暂停轮询探测与保活会话
     state.begin_maintenance();
     state.keepalive_stop();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let emit = |line: &str| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "move_vhdx", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "move_vhdx", "taskId": log_task_id, "line": line }));
         };
         crate::backend::wsl::move_distro_vhdx(&d, &dir, emit)
     })
@@ -169,7 +179,7 @@ pub async fn wsl_move_vhdx(
     }
     match result {
         Ok(out) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "move_vhdx", "success": out.success }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "move_vhdx", "taskId": task_id, "success": out.success }));
             if out.success {
                 ok(serde_json::json!({ "success": true, "output": out.combined() }))
             } else {

@@ -139,11 +139,13 @@ async function doPush() {
   try {
     await call('docker_tag_image', { source: pushSource.value, repo: pushRepo.value.trim(), tag: pushTag.value.trim() || 'latest' })
     pullLog.value = [...pullLog.value, '✓ 标签完成，开始推送...']
+    const taskId = store.addTask(`推送镜像 ${pushRepo.value.trim()}`)
     await call('docker_push_image', {
       repo: pushRepo.value.trim(),
       tag: pushTag.value.trim() || 'latest',
       username: pushUser.value.trim() || null,
       password: pushPass.value.trim() || null,
+      taskId,
     })
     pullLog.value = [...pullLog.value, '✓ 推送完成']
     pushOpen.value = false
@@ -151,7 +153,7 @@ async function doPush() {
   } catch (e) {
     pullLog.value = [...pullLog.value, `✗ ${errorText(e)}`]
     pushErr.value = errorText(e)
-  } finally { pushBusy.value = false }
+  } finally { pushBusy.value = false; pushPass.value = '' }
 }
 
 // ==================== 构建镜像（docker build） ====================
@@ -176,11 +178,13 @@ async function doBuild() {
   buildBusy.value = true; buildErr.value = ''
   pullLog.value = [`🔨 构建 ${buildRepo.value.trim()}:${buildTag.value.trim() || 'latest'}（上下文 ${buildDir.value}）...`]
   try {
+    const taskId = store.addTask(`构建镜像 ${buildRepo.value.trim()}`)
     await call('docker_build_image', {
       contextDir: buildDir.value,
       dockerfile: buildDockerfile.value.trim() || 'Dockerfile',
       repo: buildRepo.value.trim(),
       tag: buildTag.value.trim() || 'latest',
+      taskId,
     })
     pullLog.value = [...pullLog.value, '✓ 构建完成']
     buildOpen.value = false
@@ -396,7 +400,7 @@ onMounted(async () => {
     <div v-else-if="images.length === 0" class="empty">
       <div class="empty-icon"><AppIcon name="images" :size="24" /></div>
       <div class="empty-title">暂无本地镜像</div>
-      <div class="empty-desc">在上方输入镜像名拉取，或使用应用模板部署</div>
+      <div class="empty-desc">在上方输入镜像名拉取，或到应用商店部署</div>
     </div>
     <div v-else-if="filtered.length === 0" class="empty">
       <div class="empty-icon"><AppIcon name="search" :size="24" /></div>

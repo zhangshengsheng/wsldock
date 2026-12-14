@@ -9,13 +9,23 @@ import AppIcon from '@/components/AppIcon.vue'
 import type { MirrorPreset, PrefixPreset, Distro } from '@/types'
 
 const store = useAppStore()
-const tab = ref('proxy')
+const tab = ref('appearance')
 const tabs = [
+  { id: 'appearance', label: '外观' },
   { id: 'proxy', label: '镜像代理' },
   { id: 'install', label: '安装与连接' },
   { id: 'versions', label: '版本与更新' },
   { id: 'about', label: '关于' },
 ]
+
+/** 主题卡片：bg 用预览色模拟各主题的实际观感 */
+const themeChoices = [
+  { value: 'dark', label: '深色', desc: '沉稳专业的深灰蓝，默认主题', icon: 'moon', bg: '#0b0d12', accent: '#6084ff', text: '#e9edf6', muted: '#78839a' },
+  { value: 'light', label: '明亮', desc: '清爽通透的冷灰白', icon: 'sun', bg: '#f6f7fb', accent: '#3b63f0', text: '#3c4658', muted: '#9aa3b5' },
+  { value: 'system', label: '跟随系统', desc: '随 Windows 深浅模式自动切换', icon: 'monitor', bg: 'linear-gradient(135deg, #0b0d12 50%, #f6f7fb 50%)', accent: '#6084ff', text: '#b6bfd0', muted: '#78839a' },
+  { value: 'sepia', label: '护眼', desc: '低蓝光的暖色纸张质感', icon: 'leaf', bg: '#f4efe6', accent: '#b5672f', text: '#514a3f', muted: '#b3a795' },
+  { value: 'nord', label: '极光', desc: 'Nord 风格冷蓝灰，对比柔和', icon: 'cloud', bg: '#2e3440', accent: '#88c0d0', text: '#d8dee9', muted: '#7b879b' },
+] as const
 const presets = ref<{ mirrors: MirrorPreset[]; prefixes: PrefixPreset[] }>({ mirrors: [], prefixes: [] })
 const currentMirrors = ref<string[]>([])
 /** 待应用的镜像源列表，支持自由添加/删除任意地址 */
@@ -142,6 +152,45 @@ async function configureDaemon() {
     </div>
 
     <div v-if="notice" class="badge badge-ok" style="align-self:flex-start">{{ notice }}</div>
+
+    <!-- 外观主题 -->
+    <template v-if="tab === 'appearance'">
+      <div class="panel">
+        <div class="panel-head">
+          <AppIcon name="palette" :size="15" />
+          <h3>主题外观</h3>
+          <div class="spacer" />
+          <span class="badge badge-neutral small">当前：{{ themeChoices.find(t => t.value === store.themeMode)?.label }}</span>
+        </div>
+        <div class="panel-body">
+          <div class="small muted" style="margin-bottom:14px; line-height:1.7">
+            选择适合当前环境的界面主题。「跟随系统」会随 Windows 的深色 / 浅色模式自动切换，无需手动调整。
+            侧栏底部的图标也可快速切换。
+          </div>
+          <div class="theme-grid">
+            <button
+              v-for="t in themeChoices" :key="t.value"
+              class="theme-card" :class="{ active: store.themeMode === t.value }"
+              @click="store.setThemeMode(t.value)"
+            >
+              <span class="theme-preview" :style="{ background: t.bg }">
+                <span class="tp-rail" :style="{ background: t.accent }" />
+                <span class="tp-body">
+                  <span class="tp-bar" :style="{ background: t.text }" />
+                  <span class="tp-bar short" :style="{ background: t.muted }" />
+                  <span class="tp-chip" :style="{ background: t.accent }" />
+                </span>
+              </span>
+              <span class="theme-card-foot">
+                <span class="theme-card-title"><AppIcon :name="t.icon" :size="13" /> {{ t.label }}</span>
+                <span class="theme-card-desc">{{ t.desc }}</span>
+              </span>
+              <span v-if="store.themeMode === t.value" class="theme-card-check"><AppIcon name="check" :size="12" /></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </template>
 
     <!-- 镜像代理 -->
     <template v-if="tab === 'proxy'">
@@ -318,6 +367,7 @@ async function configureDaemon() {
     <div v-if="log" class="panel">
       <div class="panel-head">
         <h3>操作日志</h3>
+        <span class="small muted">安装 / 升级类任务在完成后汇总输出，进度非实时</span>
         <div class="spacer" />
         <button class="btn btn-sm" @click="log=''">清空</button>
       </div>
@@ -335,3 +385,54 @@ async function configureDaemon() {
     />
   </div>
 </template>
+
+<style scoped>
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(206px, 1fr));
+  gap: 12px;
+}
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  text-align: left;
+  cursor: pointer;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+}
+.theme-card:hover { border-color: var(--border-strong); background: var(--panel-3); }
+.theme-card.active { border-color: var(--accent); box-shadow: var(--ring); }
+.theme-preview {
+  display: flex;
+  height: 74px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(127, 127, 127, .25);
+}
+.tp-rail { width: 22px; flex: none; opacity: .85; }
+.tp-body { flex: 1; padding: 11px; display: flex; flex-direction: column; gap: 6px; }
+.tp-bar { display: block; height: 5px; width: 72%; border-radius: 3px; opacity: .85; }
+.tp-bar.short { width: 46%; height: 4px; opacity: .55; }
+.tp-chip { display: block; height: 12px; width: 36px; border-radius: 4px; margin-top: auto; opacity: .9; }
+.theme-card-foot { display: flex; flex-direction: column; gap: 3px; padding: 0 2px 2px; }
+.theme-card-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+}
+.theme-card-desc { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.theme-card-check {
+  position: absolute;
+  top: 16px; right: 16px;
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-xs);
+}
+</style>

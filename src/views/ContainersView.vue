@@ -797,7 +797,7 @@ onMounted(async () => {
     <div v-else-if="isEmpty" class="empty">
       <div class="empty-icon"><AppIcon name="containers" :size="24" /></div>
       <div class="empty-title">暂无容器</div>
-      <div class="empty-desc">从镜像页运行容器，或使用应用模板一键部署</div>
+      <div class="empty-desc">从镜像页运行容器，或到应用商店一键部署</div>
     </div>
     <div v-else-if="noResult" class="empty">
       <div class="empty-icon"><AppIcon name="search" :size="24" /></div>

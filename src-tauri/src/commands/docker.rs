@@ -555,23 +555,26 @@ pub async fn docker_push_image(
     tag: String,
     username: Option<String>,
     password: Option<String>,
+    task_id: Option<String>,
     state: State<'_, AppState>,
 ) -> ApiResponse<()> {
     let client = state.client();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
+    let log_task_id = task_id.clone();
     let result = run_blocking(move || {
         client.push_image(&repo, &tag, username.as_deref(), password.as_deref(), |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "push", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "push", "taskId": log_task_id, "line": line }));
         })
     })
     .await;
     match result {
         Ok(_) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "success": true }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "taskId": task_id, "success": true }));
             ok(())
         }
         Err(e) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "success": false }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "push", "taskId": task_id, "success": false }));
             err(ApiError::new("PUSH_FAILED", "推送镜像失败").with_detail(e))
         }
     }
@@ -585,23 +588,26 @@ pub async fn docker_build_image(
     dockerfile: String,
     repo: String,
     tag: String,
+    task_id: Option<String>,
     state: State<'_, AppState>,
 ) -> ApiResponse<()> {
     let client = state.client();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
+    let log_task_id = task_id.clone();
     let result = run_blocking(move || {
         client.build_image(&context_dir, &dockerfile, &repo, &tag, |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "build", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "build", "taskId": log_task_id, "line": line }));
         })
     })
     .await;
     match result {
         Ok(_) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "success": true }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "taskId": task_id, "success": true }));
             ok(())
         }
         Err(e) => {
-            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "success": false }));
+            let _ = app.emit("task:completed", serde_json::json!({ "task": "build", "taskId": task_id, "success": false }));
             err(ApiError::new("BUILD_FAILED", "构建镜像失败").with_detail(e))
         }
     }
@@ -743,12 +749,13 @@ pub async fn compose_check(state: State<'_, AppState>) -> ApiResponse<bool> {
 /// 自动安装 compose 插件（apt docker-compose-v2，失败回退 docker-compose-plugin），
 /// 进度经 task:log（task=compose-install）。
 #[tauri::command]
-pub async fn compose_install(app: AppHandle, state: State<'_, AppState>) -> ApiResponse<bool> {
+pub async fn compose_install(app: AppHandle, task_id: Option<String>, state: State<'_, AppState>) -> ApiResponse<bool> {
     let distro = state.distro();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         compose::install_compose_plugin(&distro, |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose-install", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose-install", "taskId": task_id, "line": line }));
         })
     })
     .await
@@ -773,12 +780,13 @@ pub async fn compose_ps(file: String, project: String, state: State<'_, AppState
 
 /// compose up -d，进度经 task:log（task=compose）。
 #[tauri::command]
-pub async fn compose_up(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+pub async fn compose_up(app: AppHandle, file: String, project: String, task_id: Option<String>, state: State<'_, AppState>) -> ApiResponse<()> {
     let distro = state.distro();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         compose::compose_up(&distro, &file, &project, |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "taskId": task_id, "line": line }));
         })
     })
     .await
@@ -792,12 +800,13 @@ pub async fn compose_up(app: AppHandle, file: String, project: String, state: St
 
 /// compose down。
 #[tauri::command]
-pub async fn compose_down(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+pub async fn compose_down(app: AppHandle, file: String, project: String, task_id: Option<String>, state: State<'_, AppState>) -> ApiResponse<()> {
     let distro = state.distro();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         compose::compose_down(&distro, &file, &project, |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "taskId": task_id, "line": line }));
         })
     })
     .await
@@ -811,12 +820,13 @@ pub async fn compose_down(app: AppHandle, file: String, project: String, state: 
 
 /// compose restart。
 #[tauri::command]
-pub async fn compose_restart(app: AppHandle, file: String, project: String, state: State<'_, AppState>) -> ApiResponse<()> {
+pub async fn compose_restart(app: AppHandle, file: String, project: String, task_id: Option<String>, state: State<'_, AppState>) -> ApiResponse<()> {
     let distro = state.distro();
     let app2 = app.clone();
+    let task_id = task_id.unwrap_or_default();
     let result = tauri::async_runtime::spawn_blocking(move || {
         compose::compose_restart(&distro, &file, &project, |line| {
-            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "line": line }));
+            let _ = app2.emit("task:log", serde_json::json!({ "task": "compose", "taskId": task_id, "line": line }));
         })
     })
     .await

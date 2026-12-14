@@ -4,6 +4,9 @@ dist/
 target/
 src-tauri/target/
 
+# 编辑器/工作区工具数据
+.workbuddy/
+
 # 日志
 *.log
 

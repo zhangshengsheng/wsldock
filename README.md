@@ -63,7 +63,7 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 
 > CLI 会自动为 WSL 发行版建立保活会话并等待引擎就绪，避免 WSL2 空闲回收导致命令间引擎掉线。`commit` 走 WSL 内 docker CLI（unix socket），兼容 Docker 29 对 TCP 端点的限制。
 >
-> 与 GUI 的 90 个 Tauri 命令对照：除日志跟随、事件流、交互式终端这类需要长连接的流式接口外，其余功能均有对应工具。`wsl-install`、`wsl-reinstall`、`dd-uninstall` 等为破坏性操作，AI 调用前应确认。
+> 与 GUI 的 90 个 Tauri 命令对照：除日志跟随、事件流、交互式终端这类需要长连接的流式接口外，其余功能均有对应工具。破坏性操作已加强制确认门，详见下方「MCP / CLI 安全门」。
 
 ```bash
 wsldock-cli status                          # 状态
@@ -77,6 +77,20 @@ AI 接入（MCP 配置）：
 ```json
 { "mcpServers": { "wsldock": { "command": "C:\\Program Files\\wsldock\\wsldock-cli.exe", "args": ["mcp"] } } }
 ```
+
+### 安全门（破坏性操作 / 只读模式）
+
+GUI 的二次确认在 CLI / MCP 通道由**强制确认门**替代：下列工具必须显式传 `confirm=true`（CLI 为 `--confirm` 或 `-y`）才会执行，否则返回结构化错误。AI Agent 接入后不会因一次误调用删除数据或卸载组件。
+
+| 类别 | 工具 |
+|------|------|
+| 删除 / 清理 | `remove_container`、`remove_image`、`remove_network`、`remove_volume`、`fs_delete`、`prune`、`compose_down` |
+| 数据 / 系统 | `dd_uninstall`、`dd_migrate`、`migrate_docker_data`、`wsl_reinstall`、`wsl_shutdown`、`move_vhdx`、`compose_write_file` |
+| 服务中断 / 升级 | `engine_control`、`container_action`、`recreate_container`、`versions_update_docker`、`versions_update_wsl` |
+| 安装 / 配置 | `install_docker`、`configure_daemon` |
+
+- **只读模式**：`wsldock-cli mcp --read-only` 或环境变量 `WSLDOCK_READ_ONLY=1`。此时 `tools/list` 只暴露只读工具，任何写操作（包括上表工具）在 `tools/call` 阶段被拒绝。
+- **推送密码**：推荐 `--password-stdin` 或 `WSLDOCK_REGISTRY_PASSWORD` 环境变量；`--password` 明文出现在进程列表，仅作兼容保留。
 
 ### 测试 / 诊断接口（AI 一键自检）
 
@@ -221,8 +235,10 @@ Tauri 首次打包会从 GitHub 下载 WiX（MSI）与 NSIS（exe 安装器）�
 
 - TCP 端点只绑定 `127.0.0.1`，不对公网暴露；但本机任何进程都能访问（等同 root 级容器权限）
 - 生产环境建议 TLS 或 Named Pipe 桥接
-- 高风险操作（删除、迁移、卸载、重装）均有确认流程，重装需输入确认短语
+- 高风险操作（删除、迁移、卸载、重装）均有确认流程，重装需输入确认短语；CLI/MCP 通道由强制 `confirm` 门替代（见上文）
+- 生产构建启用严格 CSP（`default-src 'self'`），主题初始化脚本外置为 `theme-init.js` 以满足 `script-src 'self'`
 - 诊断报告不导出令牌、密码、Registry 凭据
+- 安装 / 升级类长任务当前为执行完成后汇总输出，进度条不实时刷新（任务中心状态机在 P2 规划）
 
 ## 版本规划（来自 PRD）
 

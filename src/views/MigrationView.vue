@@ -51,8 +51,9 @@ async function doMoveVhdx() {
   confirmAction.value = ''
   vhdxErr.value = ''
   log.value = `▶ 开始移动「${vhdxDistro.value}」的虚拟硬盘到 ${vhdxTarget.value} ...`
+  const taskId = store.addTask(`移动虚拟硬盘 ${vhdxDistro.value}`)
   try {
-    const r = await call<any>('wsl_move_vhdx', { distro: vhdxDistro.value, targetDir: vhdxTarget.value })
+    const r = await call<any>('wsl_move_vhdx', { distro: vhdxDistro.value, targetDir: vhdxTarget.value, taskId })
     log.value += `\n${r.output}`
     notice.value = '✓ 虚拟硬盘移动完成，数据完整保留'
     await loadVhdx()
@@ -90,8 +91,9 @@ async function pickInstallDir() {
 async function migrate() {
   confirmAction.value = ''
   log.value = '▶ 开始迁移 Docker Desktop 数据...'
+  const taskId = store.addTask('迁移 Docker Desktop 数据')
   try {
-    const r = await call<any>('dd_migrate', { targetDistro: targetDistro.value, tarPath: tarPath.value || 'C:/Windows/Temp/dd-docker-data.tar.gz' })
+    const r = await call<any>('dd_migrate', { targetDistro: targetDistro.value, tarPath: tarPath.value || 'C:/Windows/Temp/dd-docker-data.tar.gz', taskId })
     log.value += `\n${r.output}`
     notice.value = '✓ 数据迁移完成，请校验镜像/容器/卷后决定是否卸载 Docker Desktop'
     await store.refreshHealth()
@@ -101,8 +103,9 @@ async function migrate() {
 async function migrateBetweenDistros() {
   confirmAction.value = ''
   log.value = `▶ 开始无损迁移：${migrateSource.value} → ${migrateTarget.value}（不注销、不重装任何发行版）...`
+  const taskId = store.addTask(`迁移 ${migrateSource.value} → ${migrateTarget.value}`)
   try {
-    const r = await call<any>('wsl_migrate_docker', { source: migrateSource.value, target: migrateTarget.value })
+    const r = await call<any>('wsl_migrate_docker', { source: migrateSource.value, target: migrateTarget.value, taskId })
     log.value += `\n${r.output}`
     notice.value = `✓ 数据已从「${migrateSource.value}」迁到「${migrateTarget.value}」，请切换目标发行版并校验镜像/容器/卷`
     await store.refreshHealth()
@@ -139,8 +142,9 @@ async function doReinstall() {
   confirmAction.value = ''
   const target = reinstallTarget.value || targetDistro.value
   log.value = `▶ 重新安装 WSL 发行版 ${target}...\n⚠ 该发行版全部数据将被删除。`
+  const taskId = store.addTask(`重装 WSL 发行版 ${target}`)
   try {
-    const r = await call<any>('wsl_reinstall', { distro: target, location: null })
+    const r = await call<any>('wsl_reinstall', { distro: target, location: null, taskId })
     log.value += `\n${r.output}`
     notice.value = '✓ 重装指令已执行，首次启动可能需要初始化'
     await load()

@@ -46,13 +46,13 @@ impl AppState {
 
     /// 提交已验证的新端点：重建 client（保留代理前缀配置）并记录地址。
     pub fn commit_endpoint(&self, endpoint: &str, prefix: &str) {
-        let mut c = self.client.lock().unwrap();
+        let mut c = self.client.lock().unwrap_or_else(|e| e.into_inner());
         *c = DockerClient::new(endpoint).with_prefix(prefix);
-        *self.endpoint.lock().unwrap() = endpoint.trim_end_matches('/').to_string();
+        *self.endpoint.lock().unwrap_or_else(|e| e.into_inner()) = endpoint.trim_end_matches('/').to_string();
     }
 
     pub fn endpoint(&self) -> String {
-        self.endpoint.lock().unwrap().clone()
+        self.endpoint.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// 进入维护模式：暂停所有会拉起发行版的探测（见 maintenance 字段说明）。
@@ -94,24 +94,24 @@ impl AppState {
     }
 
     pub fn client(&self) -> DockerClient {
-        self.client.lock().unwrap().clone()
+        self.client.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn distro(&self) -> String {
-        self.distro.lock().unwrap().clone()
+        self.distro.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_distro(&self, d: &str) {
-        *self.distro.lock().unwrap() = d.to_string();
+        *self.distro.lock().unwrap_or_else(|e| e.into_inner()) = d.to_string();
     }
 
     pub fn user(&self) -> String {
-        self.user.lock().unwrap().clone()
+        self.user.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// 更新拉取前缀（从持久化设置恢复）
     pub fn set_prefix(&self, template: &str) {
-        let mut c = self.client.lock().unwrap();
+        let mut c = self.client.lock().unwrap_or_else(|e| e.into_inner());
         c.prefix_template = template.to_string();
     }
 }

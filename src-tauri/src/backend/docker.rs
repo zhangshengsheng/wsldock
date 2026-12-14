@@ -32,9 +32,14 @@ pub fn is_engine_running(distro: &str) -> bool {
     out.stdout.contains("RUNNING")
 }
 
+/// 把字符串包装为 shell 单引号字面量（内嵌单引号用 '\'' 转义），用于脚本参数化。
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// 检查当前用户是否已在 docker 组内。
 pub fn is_user_in_docker_group(distro: &str, user: &str) -> bool {
-    let out = run_in_distro(distro, &format!("id -nG {} 2>/dev/null", user));
+    let out = run_in_distro(distro, &format!("id -nG {} 2>/dev/null", sh_quote(user)));
     out.stdout
         .split_whitespace()
         .any(|g| g.eq_ignore_ascii_case("docker"))
@@ -129,11 +134,18 @@ PY
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
+    # 探测发行版内 dockerd 的实际路径，避免硬编码 /usr/bin/dockerd
+    DOCKERD_BIN=$(command -v dockerd 2>/dev/null || true)
+    if [ -z "$DOCKERD_BIN" ]; then
+        echo '未找到 dockerd，跳过 drop-in 配置'
+        exit 1
+    fi
+    echo "dockerd 路径: $DOCKERD_BIN"
     mkdir -p /etc/systemd/system/docker.service.d
-    cat > /etc/systemd/system/docker.service.d/wsldock.conf <<'EOF'
+    cat > /etc/systemd/system/docker.service.d/wsldock.conf <<EOF
 [Service]
 ExecStart=
-ExecStart=/usr/bin/dockerd -H fd:// -H tcp://127.0.0.1:2375 --containerd=/run/containerd/containerd.sock
+ExecStart=$DOCKERD_BIN -H fd:// -H tcp://127.0.0.1:2375 --containerd=/run/containerd/containerd.sock
 EOF
     echo 'systemd drop-in 已写入'
     systemctl daemon-reload
@@ -171,7 +183,7 @@ fi
 
 /// 将指定用户加入 docker 组（需要重新登录 WSL 会话才生效）。
 pub fn add_user_to_docker_group(distro: &str, user: &str) -> CmdOutcome {
-    run_in_distro(distro, &format!("usermod -aG docker {} && echo OK", user))
+    run_in_distro(distro, &format!("usermod -aG docker {} && echo OK", sh_quote(user)))
 }
 
 /// 启动 Docker 引擎。
@@ -258,7 +270,7 @@ else
   curl -s --max-time 2 http://127.0.0.1:2375/_ping >/dev/null 2>&1 && echo "TCP=yes" || echo "TCP=no"
 fi
 "#,
-        user = user
+        user = sh_quote(user)
     );
 
     let out = run_in_distro(distro, &script);

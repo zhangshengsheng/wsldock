@@ -151,6 +151,11 @@ pub struct DockerClient {
     timeout: Duration,
     /// 拉取镜像时的代理前缀模板（{image} 占位符），空表示不使用
     pub prefix_template: String,
+    /// 按超时复用的 blocking Client。原实现每次调用新建 Client 并丢弃连接池，
+    /// 而 2~3 秒 stats 轮询 + 15 秒健康检查会持续建连；Clone 共享同一 Arc 缓存。
+    clients: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<Duration, reqwest::blocking::Client>>,
+    >,
 }
 
 impl Default for DockerClient {
@@ -167,6 +172,9 @@ impl DockerClient {
             // 会导致"获取列表失败"这类瞬时错误。列表/信息接口本身很轻，放宽到 20 秒。
             timeout: Duration::from_secs(20),
             prefix_template: String::new(),
+            clients: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 
@@ -179,12 +187,21 @@ impl DockerClient {
         self.http_with_timeout(self.timeout)
     }
 
-    /// 用指定超时构造客户端。拉取镜像等长耗时操作不能用默认的 5 秒超时。
+    /// 取指定超时的客户端（缓存复用连接池）。拉取镜像等长耗时操作不能用默认的 5 秒超时。
     fn http_with_timeout(&self, timeout: Duration) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
+        let mut cache = self
+            .clients
+            .lock()
+            .map_err(|e| format!("客户端缓存锁失效: {}", e))?;
+        if let Some(client) = cache.get(&timeout) {
+            return Ok(client.clone());
+        }
+        let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
             .build()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        cache.insert(timeout, client.clone());
+        Ok(client)
     }
 
     fn url(&self, path: &str) -> String {
@@ -309,7 +326,7 @@ impl DockerClient {
     fn container_action(&self, id: &str, action: &str) -> Result<(), String> {
         let client = self.http()?;
         let resp = client
-            .post(self.url(&format!("/containers/{}/{}", id, action)))
+            .post(self.url(&format!("/containers/{}/{}", urlencode(id), action)))
             .send()
             .map_err(|e| format!("{}", e))?;
         if resp.status().is_success() || resp.status().as_u16() == 304 {
@@ -478,7 +495,7 @@ impl DockerClient {
     fn container_name(&self, id: &str) -> Result<String, String> {
         let client = self.http()?;
         let resp = client
-            .get(self.url(&format!("/containers/{}/json", id)))
+            .get(self.url(&format!("/containers/{}/json", urlencode(id))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {
@@ -496,7 +513,7 @@ impl DockerClient {
         let client = self.http()?;
         let q = if force { "?force=1" } else { "" };
         let resp = client
-            .delete(self.url(&format!("/containers/{}{}", id, q)))
+            .delete(self.url(&format!("/containers/{}{}", urlencode(id), q)))
             .send()
             .map_err(|e| format!("{}", e))?;
         if resp.status().is_success() {
@@ -586,7 +603,7 @@ impl DockerClient {
         let t = if timestamps { 1 } else { 0 };
         let path = format!(
             "/containers/{}/logs?stdout=1&stderr=1&tail={}&timestamps={}",
-            id, tail, t
+            urlencode(id), tail, t
         );
         let resp = client
             .get(self.url(&path))
@@ -837,7 +854,7 @@ impl DockerClient {
         let client = self.http()?;
         let q = if force { "?force=1" } else { "" };
         let resp = client
-            .delete(self.url(&format!("/images/{}{}", id, q)))
+            .delete(self.url(&format!("/images/{}{}", urlencode(id), q)))
             .send()
             .map_err(|e| format!("{}", e))?;
         if resp.status().is_success() {
@@ -1069,7 +1086,7 @@ impl DockerClient {
     pub fn inspect_container(&self, id: &str) -> Result<ContainerDetail, String> {
         let client = self.http()?;
         let resp = client
-            .get(self.url(&format!("/containers/{}/json", id)))
+            .get(self.url(&format!("/containers/{}/json", urlencode(id))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {
@@ -1083,7 +1100,7 @@ impl DockerClient {
     pub fn container_top(&self, id: &str) -> Result<TopInfo, String> {
         let client = self.http()?;
         let resp = client
-            .get(self.url(&format!("/containers/{}/top?ps_args=aux", id)))
+            .get(self.url(&format!("/containers/{}/top?ps_args=aux", urlencode(id))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {
@@ -1115,7 +1132,7 @@ impl DockerClient {
     pub fn kill_container(&self, id: &str) -> Result<(), String> {
         let client = self.http()?;
         let resp = client
-            .post(self.url(&format!("/containers/{}/kill", id)))
+            .post(self.url(&format!("/containers/{}/kill", urlencode(id))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if resp.status().is_success() || resp.status().as_u16() == 304 {
@@ -1129,7 +1146,7 @@ impl DockerClient {
     pub fn export_container(&self, id: &str, path: &str) -> Result<u64, String> {
         let client = self.http_with_timeout(Duration::from_secs(600))?;
         let resp = client
-            .get(self.url(&format!("/containers/{}/export", id)))
+            .get(self.url(&format!("/containers/{}/export", urlencode(id))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {
@@ -1142,7 +1159,7 @@ impl DockerClient {
     pub fn export_image(&self, name: &str, path: &str) -> Result<u64, String> {
         let client = self.http_with_timeout(Duration::from_secs(600))?;
         let resp = client
-            .get(self.url(&format!("/images/{}/get", name)))
+            .get(self.url(&format!("/images/{}/get", urlencode(name))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {
@@ -1274,10 +1291,10 @@ impl DockerClient {
             return Err(format!("暂不支持检测 registry「{}」的更新（支持 Docker Hub 与 ghcr.io）", host));
         };
 
-        // 本地 RepoDigests：/images/{repo:tag}/json（与 inspect_image 一致用原始名，引擎接受路径中的 / 与 :）
+        // 本地 RepoDigests：/images/{repo:tag}/json（与 inspect_image 一致做 URL 编码）
         let client = self.http()?;
         let resp = client
-            .get(self.url(&format!("/images/{}/json", base)))
+            .get(self.url(&format!("/images/{}/json", urlencode(base))))
             .send()
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -1524,7 +1541,7 @@ impl DockerClient {
     pub fn inspect_image(&self, name: &str) -> Result<ImageDetail, String> {
         let client = self.http()?;
         let resp = client
-            .get(self.url(&format!("/images/{}/json", name)))
+            .get(self.url(&format!("/images/{}/json", urlencode(name))))
             .send()
             .map_err(|e| format!("{}", e))?;
         if !resp.status().is_success() {

@@ -1,3 +1,9 @@
+/** 主题模式：dark/light/sepia/nord 为固定主题，system 跟随操作系统深浅色 */
+export type ThemeMode = 'dark' | 'light' | 'system' | 'sepia' | 'nord'
+
+/** 实际渲染时生效的主题（system 会被展开为 dark 或 light） */
+export type EffectiveTheme = Exclude<ThemeMode, 'system'>
+
 export interface Distro {
   name: string
   state: 'Running' | 'Stopped' | string

@@ -99,8 +99,9 @@ async function selectDistro(name: string) {
 async function doReinstall() {
   confirmReinstall.value = false
   log.value = `▶ 重新安装 WSL 发行版 ${reinstallTarget.value}...`
+  const taskId = store.addTask(`重装 WSL 发行版 ${reinstallTarget.value}`)
   try {
-    const r = await call<any>('wsl_reinstall', { distro: reinstallTarget.value, location: null })
+    const r = await call<any>('wsl_reinstall', { distro: reinstallTarget.value, location: null, taskId })
     log.value += `\n${r.output}`
     await load()
   } catch (e) { log.value += `\n✗ ${(e as Error).message}` }
